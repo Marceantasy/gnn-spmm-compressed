@@ -5,7 +5,8 @@
     python bench/bench_spmm.py --dataset reddit --feat 32 64 128 256 --flush-l2
 
 Writes results/spmm_<dataset>_<YYYYMMDD-HHMM>.csv. Each method is checked
-against torch.sparse (ADR-009 tolerances) before it is timed.
+against torch.sparse (ADR-009 tolerances) before it is timed. The CSV includes
+bytes/edge, traffic (min and gather models), GB/s and % of peak (bench/metrics.py).
 
 Methods (all on the same device-resident Â):
   csr32_binary          our kernel, pattern of A+I; X already pre-scaled by dinv
@@ -26,6 +27,7 @@ import torch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from harness import time_cuda, write_csv  # noqa: E402
+from metrics import add_metrics  # noqa: E402
 
 from gnnspmm.data import load_dataset  # noqa: E402
 from gnnspmm.spmm import (  # noqa: E402
@@ -99,9 +101,20 @@ def main(argv=None):
                   f"[p10 {t.p10_ms:.3f}, p90 {t.p90_ms:.3f}]", flush=True)
         del X, Yref, methods
         torch.cuda.empty_cache()
-    path = write_csv(rows, "spmm", args.dataset, args.out_dir)
+    path = write_csv(rows, "spmm", args.dataset, args.out_dir, transform=add_metrics)
     print(f"wrote {path}")
+    _print_summary(path)
     return path
+
+
+def _print_summary(path):
+    import pandas as pd
+
+    df = pd.read_csv(path)
+    print("\nGB/s, gather model (pct_peak_* columns in the CSV):")
+    piv = df.pivot(index="method", columns="F", values="gbs_gather").round(1)
+    print(piv.to_string())
+    print(f"peak {df.peak_bw_gbs.iloc[0]} GB/s; min-model GB/s in column gbs_min")
 
 
 if __name__ == "__main__":

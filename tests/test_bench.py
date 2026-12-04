@@ -74,3 +74,7 @@ def test_bench_spmm_arxiv_smoke(tmp_path):
     df = pd.read_csv(path)
     assert set(df["method"]) == set(bench_spmm.ALL_METHODS)
     assert (df["median_ms"] > 0).all() and (df["F"] == 32).all()
+    for col in ["bytes_per_edge_index", "bytes_per_edge_values", "bytes_per_edge_format",
+                "traffic_min_bytes", "traffic_gather_bytes", "gbs_min", "gbs_gather",
+                "pct_peak_min", "pct_peak_gather"]:
+        assert col in df.columns and df[col].notna().all()

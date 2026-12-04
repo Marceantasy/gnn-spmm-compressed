@@ -92,8 +92,12 @@ def results_path(experiment: str, dataset: str, out_dir: Path | None = None,
 
 
 def write_csv(rows: list[dict], experiment: str, dataset: str,
-              out_dir: Path | None = None) -> Path:
-    """Write rows + environment metadata (same on every row) to a new CSV."""
+              out_dir: Path | None = None, transform=None) -> Path:
+    """Write rows + environment metadata (same on every row) to a new CSV.
+
+    ``transform(df) -> df`` (optional) runs after the metadata is added, e.g.
+    ``metrics.add_metrics`` (it reads ``peak_bw_gbs`` from the metadata).
+    """
     import pandas as pd
 
     from gnnspmm.envinfo import env_metadata
@@ -107,6 +111,8 @@ def write_csv(rows: list[dict], experiment: str, dataset: str,
         if k not in df.columns:
             df[k] = v
     df["timestamp"] = stamp.isoformat(timespec="seconds")
+    if transform is not None:
+        df = transform(df)
     path = results_path(experiment, dataset, out_dir, stamp)
     path.parent.mkdir(parents=True, exist_ok=True)
     if path.exists():  # two runs within the same minute: do not overwrite
