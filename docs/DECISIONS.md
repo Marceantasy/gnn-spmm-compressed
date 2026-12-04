@@ -326,3 +326,34 @@ Los baselines (cuSPARSE, `torch.sparse`) reciben valores explícitos. Además se
 
 **Consecuencias.** La Fase 5 pasa a ~1–1.5 h. El proyecto queda en A + B reducida + D. El color reservado para `gap` en `plot_results.py` (ADR-016) no se usa, pero se deja para no mover los demás. La conclusión sobre compresión adaptativa queda como trabajo futuro, explícito en el README (6.4).
 
+---
+
+## ADR-019 — Kernel bit-packed como política de índice del kernel compartido, y resultados de la Parte A (Fase 3)
+**Fecha:** 2026-12-04 · **Estado:** Aceptada
+
+**Decisión.**
+- El cuerpo del kernel de ADR-017 pasó a `csrc/spmm_kernel.cuh`, templado en una **política de índice** `Idx` (funtor e → columna): `CsrIndex` lee `col[e]` y `BitIndex` decodifica ADR-007 (dos cargas de 32 bits, shift y máscara de 64 bits, válida para b = 32). `spmm_csr.cu` y `spmm_bitpacked.cu` son wrappers finos. **Los dos formatos difieren solo en cómo se obtiene el índice**, así que las diferencias de tiempo se deben al formato. El refactor no cambió los tiempos del CSR32 (arxiv 2.733/5.238/10.179/21.094 ms frente a 2.725/5.239/10.187/21.125 antes). Con cualquier b, la salida bit-packed es **idéntica bit a bit** a la del CSR32 (`torch.equal` en los tests).
+- Bit-packed **solo patrón** (sin valores por arista, ADR-006). Las palabras viajan en un tensor int32 (los mismos bits; el soporte de `uint32` en torch es limitado).
+- Decode solo (3.3): `bitunpack`, un hilo por índice. Se mide como **el mejor de 5 rondas de 50 repeticiones** (`bench_decode.py`), porque en kernels de ~0.1 ms la interferencia intermitente de otros clientes de la GPU en Windows/WDDM inflaba medianas enteras hasta 2.5×. Las medianas de todas las rondas quedan en el CSV. Es una excepción a ADR-009 solo para kernels de menos de 1 ms. Además, todos los benchmarks avisan cuando la dispersión p10–p90 supera el 10 % (`harness.warn_if_noisy`).
+- 3.5: b = 24 y b = 32 forzados. b = 16 no aplica (n > 65 536).
+
+**Resultados** (tiempo bit-packed / CSR32 binario; `spmm_arxiv_20261204-2031.csv`, `spmm_reddit_20261204-2054.csv`):
+
+| F | 8 | 16 | 32 | 64 | 128 | 256 |
+|---|---|---|---|---|---|---|
+| arxiv b = 18 | 0.994 | 0.994 | 0.987 | 0.991 | 0.997 | 0.997 |
+| arxiv b = 32 | 1.003 | 1.003 | 1.004 | 1.000 | 1.001 | 1.001 |
+| Reddit b = 18 | **0.982** | **0.983** | **0.980** | 0.990 | 0.995 | 0.995 |
+| Reddit b = 24 | 0.993 | 0.990 | 0.988 | 0.994 | 0.997 | 0.996 |
+| Reddit b = 32 | 1.002 | 1.000 | 0.998 | 0.998 | 0.999 | 0.998 |
+| Reddit, modelo gather (b = 18) | 0.952 | 0.974 | 0.987 | 0.993 | 0.997 | 0.998 |
+
+Bytes/arista del formato en Reddit: CSR32 binario 4.02, **bit-packed 2.27**, b = 24 3.02, cuSPARSE 8.01. Decode solo en Reddit (`decode_reddit_20261204-2056.csv`): b = 18 en 5.76 ms frente a 7.48 ms para copiar `col` int32; todas las variantes van a ~95 % del pico (≈ 125 GB/s), así que **el decode está limitado por ancho de banda y su costo aritmético no se ve**.
+
+**Lectura.**
+1. **La compresión ahorra, pero poco: 0.5–2 %**, porque el gather de X domina el tráfico (ADR-015). Es lo que anticipaba el tope de la 2.7.
+2. **El costo de decodificar es ≈ 0:** b = 32 (mismos bytes que CSR32, más shift y máscara) queda en 0.998–1.004. Las lecturas desalineadas (b = 18, que cruza palabras) no se notan frente a b = 24 alineado a byte: el orden es b18 < b24 < b32, igual que los bytes.
+3. **Frente al modelo gather:** con F ≥ 32 el ahorro medido **supera** al predicho (Reddit F = 32: −2.0 % frente a −1.3 %), coherente con el reuso de X en L2 (el tráfico real de X es menor que nnz·F·4, así que los índices pesan más). Con F ≤ 16 queda por debajo (−1.8 % frente a −4.9 %): ahí el kernel no está tan limitado por ancho de banda (latencia, rowptr, dinv).
+4. **Frente a cuSPARSE en Reddit,** bit-packed es 0.80× con F = 8, 0.88× con F = 16 y 0.93× con F = 32. La mayor parte viene del kernel de la 2.8 y la compresión suma 1–2 puntos. Ver el SESSION_LOG para la comparación completa.
+5. La pregunta de cuánto puede ganar la compresión si se mejora el reuso de X pasa a la Fase 5 (reordenamientos, ADR-018).
+
