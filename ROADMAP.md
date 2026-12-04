@@ -26,7 +26,7 @@ Marca `- [x]` al completar y anota la fecha y la sesión. Las decisiones van en 
 
 ## Fase 2 — Kernel CSR de 32 bits propio + harness de benchmark
 
-- [ ] 2.1 `csrc/spmm_csr.cu`: kernel warp-por-fila, valores implícitos (patrón binario de A+I, normalización como escalado de filas; ADR-006). Cada lane procesa columnas de features (F en múltiplos de 32 con `float`/`float4`). **Hecho:** tests vs. `ref_spmm` (rtol=1e-5, atol=1e-5) en juguete + casos borde + arxiv con F ∈ {1, 31, 32, 64, 128, 602}.
+- [x] 2.1 `csrc/spmm_csr.cu`: kernel warp-por-fila, valores implícitos (patrón binario de A+I, normalización como escalado de filas; ADR-006). Cada lane procesa columnas de features (F en múltiplos de 32 con `float`/`float4`). **Hecho:** tests vs. `ref_spmm` (rtol=1e-5, atol=1e-5) en juguete + casos borde + arxiv con F ∈ {1, 31, 32, 64, 128, 602}. ✔ sesión 2: `csrc/spmm_csr.cu` + `src/gnnspmm/spmm.py`; también Reddit F=64 (test lento).
 - [ ] 2.2 Variante con valores explícitos (float32 por arista) para comparar 1:1 con cuSPARSE. **Hecho:** tests pasan; el mismo harness corre ambas.
 - [ ] 2.3 Wrapper de cuSPARSE SpMM (`cusparseSpMM`, CSR, `CUSPARSE_SPMM_CSR_ALG2` y default). **Hecho:** test de correctitud + aparece en el benchmark.
 - [ ] 2.4 `bench/harness.py`: CUDA events, warmup (≥10), mediana de N (≥50), semilla fija, flush opcional de L2 entre repeticiones, CSV con metadatos (`envinfo.env_metadata()`: GPU, commit, versiones). **Hecho:** `python bench/bench_spmm.py --dataset arxiv` escribe `results/spmm_arxiv_<fecha>.csv`.

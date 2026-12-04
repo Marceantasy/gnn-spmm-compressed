@@ -206,3 +206,17 @@ Los baselines (cuSPARSE, `torch.sparse`) reciben valores explícitos. Además se
 **Alternativas.** (a) `torch.serialization.add_safe_globals` para los tipos de numpy: frágil entre versiones. (b) `weights_only=False`: desactiva una protección para nada. (c) Usar `Reddit` de PyG tal cual: más RAM y depende de la URL caída.
 
 **Consecuencias.** Los tests lentos verifican que los conteos coinciden con PyG/OGB (nnz, splits). La caché (`CACHE_VERSION`) hace que este parseo se pague una sola vez: 4.2 s en arxiv y 72 s en Reddit.
+
+---
+
+## ADR-013 — Diseño del kernel CSR32 de valores implícitos (tarea 2.1)
+**Fecha:** 2026-12-04 · **Estado:** Aceptada (se revisa con los benchmarks de la Fase 2)
+
+**Decisión.**
+- `spmm_csr_binary(rowptr, col, X, row_scale)`: Y = diag(s) · patrón(A) · X. Un warp por fila y 8 warps por bloque. Para cada fila se recorren las features en **tiles de 128 columnas**: los lanes cargan 32 índices de `col` coalescidos y los difunden con `__shfl_sync`.
+- Dos rutas de features: **float4** (cada lane tiene 4 features consecutivas; requiere `F % 4 == 0` y X/Y alineados a 16 B) y **escalar** (features `lane + 32k`, k < 4; cualquier F). La elección es automática; `force_scalar=True` fuerza la ruta escalar en los tests.
+- Â X (variante P): `gcn_aggregate_csr` hace `Xs = dinv ⊙ X` en torch (una pasada extra sobre X) y llama al kernel con `row_scale = dinv`. En la GCN se podrá fusionar ese escalado con la operación anterior.
+- El kernel **confía** en que `col ∈ [0, n)`. Eso se valida en el host (`DeviceCSR.from_arrays`); el wrapper C++ valida dtype, device, contigüidad y shapes.
+
+**Limitaciones conocidas (a medir en 2.4–2.7):** con F < 128 en la ruta float4 quedan lanes ociosos (con F = 32 trabajan 8 de 32). Para F > 128, `col` se relee una vez por tile. Las alternativas son varias filas por warp con F chico y mantener más tiles en registros; se decide con números.
+
