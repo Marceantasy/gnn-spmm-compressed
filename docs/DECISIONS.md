@@ -1,0 +1,158 @@
+# DECISIONS (registro tipo ADR)
+
+Formato: **ADR-NNN — Título** · Fecha · Estado (Aceptada / Propuesta / Reemplazada por ADR-XXX).
+Contexto → Decisión → Alternativas → Consecuencias. No borrar entradas: si cambian, se marcan como reemplazadas.
+
+---
+
+## ADR-001 — Ubicación del repo y de los artefactos pesados
+**Fecha:** 2026-12-04 · **Estado:** Aceptada
+
+**Contexto.** El directorio de trabajo está en `C:\Users\<usuario>\OneDrive\Desktop\proyectos` (montado en WSL2 como `/mnt/c/...`). El acceso de WSL a `/mnt/c` pasa por 9P (es lento con miles de archivos), y OneDrive sincroniza todo lo que hay dentro, incluidos los GB de torch y de los datasets.
+
+**Decisión.** El repo (código + docs + `results/`) vive en `proyectos/gnn-spmm-compressed/`. Todo lo pesado va al filesystem ext4 de WSL, fuera de OneDrive:
+- venv: `~/.venvs/gnn-spmm`
+- datasets: `$GNNSPMM_DATA` (por defecto `~/data/gnnspmm`)
+- caché de compilación JIT: `~/.cache/torch_extensions/py312_cu132/`
+- CUDA_HOME shim: `~/.local/cuda-13.2-pip` (ADR-003)
+
+**Alternativas.** (a) Todo dentro del repo en OneDrive: sincronizaría GB y sería lento. (b) Mover el repo a `~/`: más rápido y sin riesgo de que OneDrive toque `.git`, pero el usuario eligió este directorio.
+
+**Consecuencias.** `git status` y los imports en `/mnt/c` son algo lentos. Hay riesgo de que OneDrive bloquee archivos de `.git` (ver Gotchas). Si molesta, mover el repo a `~/proyectos/` y dejar ahí un clon.
+
+---
+
+## ADR-002 — Arquitectura objetivo `sm_86` y flags de nvcc
+**Fecha:** 2026-12-04 · **Estado:** Aceptada
+
+**Contexto.** La GPU es una NVIDIA GeForce RTX 3050 6GB Laptop GPU (GA107, Ampere), con compute capability **8.6**.
+
+**Decisión.** Compilar solo para `-gencode=arch=compute_86,code=sm_86` (`TORCH_CUDA_ARCH_LIST=8.6`, `GNNSPMM_ARCH=86`). Los flags comunes son `-O3 -lineinfo`. **Sin `--use_fast_math`**, porque activa FTZ y división/sqrt aproximadas. Eso ensuciaría la comparación contra la referencia y no aporta nada en kernels limitados por memoria.
+
+**Alternativas.** Fat binary (sm_80, sm_86, sm_89, PTX): compila más lento y aquí no hace falta. Para otra GPU basta con cambiar `GNNSPMM_ARCH`.
+
+**Consecuencias.** `tests/test_env.py` verifica que `__CUDA_ARCH__ == 860` y que la capability del dispositivo coincide con `GNNSPMM_ARCH`. En otra GPU ese test falla a propósito.
+
+---
+
+## ADR-003 — Toolchain: PyTorch 2.15.0+cu132 y CUDA 13.2 desde wheels de pip (sin sudo)
+**Fecha:** 2026-12-04 · **Estado:** Aceptada
+
+**Contexto.** El driver de Windows es 610.91 y soporta hasta CUDA 13.3. En WSL no había `nvcc` ni PyTorch, y el usuario no tiene sudo sin contraseña. Wheels disponibles: `torch 2.15.0+cu132` y `+cu134` (cu134 exige un driver con CUDA ≥ 13.4).
+
+**Decisión.**
+- `torch==2.15.0` desde `https://download.pytorch.org/whl/cu132`.
+- nvcc desde pip, con **las tres piezas fijadas a 13.2**: `nvidia-cuda-nvcc==13.2.*`, `nvidia-nvvm==13.2.*`, `nvidia-cuda-crt==13.2.*`.
+- `scripts/setup_cuda_home.sh` arma un `CUDA_HOME` shim en `~/.local/cuda-13.2-pip`: symlinks a `site-packages/nvidia/cu13/{bin,include,nvvm}`, un `lib64/` y nombres `.so` sin versión.
+- Python 3.12.3 (sistema), venv administrado con `uv`.
+
+**Alternativas.** (a) `sudo apt install cuda-toolkit-13-2` desde el repo `wsl-ubuntu` de NVIDIA: es lo canónico y trae `ncu`/`nsys`, pero requiere sudo. Queda como plan B y para la Fase 6. (b) torch cu134: no corre con este driver. (c) conda: un gestor más sin ventajas claras.
+
+**Consecuencias.** El nvcc coincide exactamente con el CUDA de torch (13.2), así que no aparecen avisos de versión. Hay que hacer `source scripts/env.sh` en cada sesión. **Nsight Compute no viene en pip**: hará falta instalarlo aparte para la Fase 6 (ver Gotchas).
+
+---
+
+## ADR-004 — Reddit full-batch cabe en 6 GB de VRAM, con condiciones
+**Fecha:** 2026-12-04 · **Estado:** Aceptada (verificar en la tarea 4.4)
+
+**Contexto.** Reddit (PyG) tiene n = 232 965, E ≈ 114.6 M aristas dirigidas, F = 602 y 41 clases. La VRAM es de 6 GB, de los cuales ~5.3 GB quedan utilizables con Windows/WDDM. La RAM de WSL es de 7.7 GB (el host tiene 15.6 GB).
+
+**Estimación (float32, nnz ≈ 114.85 M con self-loops):**
+
+| Tensor | Tamaño |
+|---|---|
+| `col` int32 | 459 MB |
+| valores float32 (solo baselines) | 459 MB |
+| `col` bit-packed (18 bits) | 258 MB |
+| X (n × 602) | 561 MB |
+| una activación n × 256 | 239 MB |
+| mensajes de `GCNConv` con `edge_index` (E × 256) | **117 GB ❌** |
+
+**Decisión.** Entrenar Reddit full-batch en la GPU con hidden = 256 (bajar a 128 si hay OOM), en orden XW → Â(XW) para que la SpMM opere en 256 dimensiones y no en 602. **La referencia debe usar SpMM disperso** (`torch.sparse` CSR, o PyG `GCNConv` con `adj_t` disperso y `normalize=False`), **nunca la ruta scatter con `edge_index`**. Total estimado: ~2.5 GB con nuestros kernels y ~3.5 GB con la referencia `torch.sparse` (índices + valores).
+
+**Alternativas, si no cabe:** hidden 128; `col` de la referencia en int32; mini-batch con muestreo de vecinos (cambia el problema, solo como último recurso).
+
+**Consecuencias.** **El cuello de botella real es la RAM del host durante el preprocesamiento** (edge_index int64 = 1.8 GB más copias). Recomendación: `.wslconfig` con `memory=12GB` y `swap=16GB`, y un preprocesamiento cuidadoso con int32 y scipy CSR, en caché (tarea 1.2).
+
+---
+
+## ADR-005 — Carga, simetrización y canonicalización de datasets
+**Fecha:** 2026-12-04 · **Estado:** Aceptada (la verificación de Reddit queda pendiente en la tarea 1.3)
+
+**Decisión.** Un único pipeline idempotente para todo grafo:
+1. Construir A binaria (sin pesos).
+2. **Simetrizar**: A ← A ∪ Aᵀ. arxiv es dirigido; en Reddit **se verifica y se registra** si ya venía simétrico, pero el paso se aplica igual.
+3. Quitar duplicados y los self-loops originales, y después **añadir I exactamente una vez** (self-loops explícitos en el CSR).
+4. Columnas ordenadas de forma ascendente dentro de cada fila (requisito para el gap encoding).
+5. Guardar `rowptr` int64, `col` int32, `dinv` = (deg(A+I))^{-1/2} float32, X float32 contiguo, y e índices de split.
+
+Fuentes: arxiv con `ogb.nodeproppred.NodePropPredDataset` (split oficial por año); Reddit con `torch_geometric.datasets.Reddit` (máscaras train/val/test incluidas). Raíz: `$GNNSPMM_DATA`.
+
+**Hallazgos de Reddit:** _pendiente (tarea 1.3): simétrico, #self-loops, #duplicados_.
+
+**Consecuencias.** Como Â es simétrica, el backward usa el mismo kernel. Los tests comprueban simetría, que no haya duplicados, el orden de las columnas y la diagonal completa.
+
+---
+
+## ADR-006 — Normalización como escalado de filas, con valores implícitos
+**Fecha:** 2026-12-04 · **Estado:** Aceptada (la variante concreta se decide midiendo en la Fase 2)
+
+**Contexto.** Â = D^{-1/2}(A+I)D^{-1/2}. Guardar un float32 por arista (4 B) anularía la ganancia de comprimir los índices (32 → 18 bits).
+
+**Decisión.** Los kernels propios guardan **solo el patrón** de A+I y calculan Y = D^{-1/2} · (A+I) · (D^{-1/2} X):
+- Variante P (por defecto): pre-escalar X' = dinv ⊙ X, hacer una SpMM binaria y escalar la salida al final con `dinv[i]`.
+- Variante G: leer `dinv[j]` por arista dentro del kernel. Son 932 KB, que caben en los 1.5 MB de L2, pero compiten con X por la caché.
+
+Los baselines (cuSPARSE, `torch.sparse`) reciben valores explícitos. Además se mide nuestro CSR32 con valores explícitos (tarea 2.2) para comparar 1:1.
+
+**Consecuencias.** Bytes por arista: se reportan **con y sin valores**. La función autograd es la misma en forward y backward.
+
+---
+
+## ADR-007 — Formato de bit-packing (Parte A)
+**Fecha:** 2026-12-04 · **Estado:** Aceptada
+
+**Decisión.**
+- `b = max(1, ⌈log₂ n⌉)` = `(n-1).bit_length()`. arxiv (n = 169 343) → **18 bits**; Reddit (n = 232 965) → **18 bits**, es decir 2.25 B/arista frente a 4 B (−43.75 % en índices).
+- Un único flujo de bits global, **LSB-first**, en palabras `uint32` little-endian. El índice k ocupa los bits `[k·b, k·b + b)`.
+- `rowptr` no cambia: son offsets en *aristas* (int64), y el offset en bits de la fila i es `rowptr[i]·b`.
+- El arreglo de palabras se rellena con **2 palabras extra a cero**, así que leer `w[q]` y `w[q+1]` nunca se sale de rango.
+- Decodificación: `q = (k·b) >> 5`, `s = (k·b) & 31`, `v = ((u64(w[q+1]) << 32 | w[q]) >> s) & ((1u << b) - 1)`. Son dos cargas de 32 bits, porque no hay alineación de 64 bits garantizada.
+- Kernel: un warp por fila. Cada lane decodifica un índice de un bloque de 32 y lo difunde con `__shfl_sync` mientras se acumulan las columnas de features.
+
+**Alternativas.** (a) Alinear cada fila a una palabra: desperdicia ≤ 31 bits por fila y simplifica el direccionamiento. (b) Chunks de 32 índices = exactamente `b` palabras (alineado por warp): es el layout natural de la Parte B. (c) 24 bits alineados a byte (3 B): más simple y peor compresión. (c) se puede medir en la tarea 3.5.
+
+**Consecuencias.** La compresión es exacta en ⌈log₂ n⌉ bits. Los índices que cruzan el límite de palabra son el caso que más hay que testear.
+
+---
+
+## ADR-008 — Gap encoding por bloques (Parte B)
+**Fecha:** 2026-12-04 · **Estado:** Propuesta (se cierra en la Fase 5)
+
+**Borrador.** Por fila, sobre las columnas ordenadas, bloques de 32 vecinos:
+- El primer valor del bloque es un gap respecto del último valor del bloque anterior. En el primer bloque de la fila es el valor absoluto, o el gap desde `i` con zigzag (a decidir midiendo bits/arista).
+- Ancho por bloque `w = bits(max gap)`, guardado en `uint8`. Un bloque ocupa exactamente `w` palabras `uint32` (32 × w bits). Offset de palabra por bloque (o por fila más un prefijo de anchos).
+- Decodificación: cada lane extrae su gap, aplica un prefix sum intra-warp con `__shfl_up_sync` (5 pasos) y suma la base del bloque.
+- El último bloque, incompleto, se rellena con gaps 0, que se ignoran por longitud.
+- Excepciones/patching de PForDelta: fuera de alcance al principio; los bloques con un outlier pagan el ancho completo.
+
+---
+
+## ADR-009 — Metodología de benchmarks y tolerancias
+**Fecha:** 2026-12-04 · **Estado:** Aceptada
+
+**Decisión.**
+- Tiempos con `torch.cuda.Event`: **warmup 10, mediana de 50** (configurables), semilla 0, misma entrada para todos los métodos y reporte de p10/p90 además de la mediana.
+- Flush opcional de L2 (escribir un buffer de 2× L2 = 3 MB) entre repeticiones; se registra si se usó.
+- Cada CSV de `results/` incluye `gnnspmm.envinfo.env_metadata()`: GPU, CC, SMs, L2, BW pico, versiones de torch/CUDA y `git_commit` (marcado `-dirty` si hay cambios sin commit).
+- GB/s efectivo = bytes mínimos / tiempo, con bytes mínimos = `rowptr` + índices (formato) + valores (si los hay) + n·F·4 (X leído una vez) + n·F·4 (Y escrito). El % se calcula sobre **131.7 GB/s** (ver la sección Hardware de AGENTS.md).
+- Tolerancias frente a `torch.sparse.mm` en float32: grafos de juguete `rtol=1e-5, atol=1e-6`; datasets reales `rtol=1e-4, atol=1e-5` (el orden de suma difiere y los grados de Reddit llegan a miles). Decodificadores: igualdad exacta.
+
+---
+
+## ADR-010 — Convenciones de tipos y layout
+**Fecha:** 2026-12-04 · **Estado:** Aceptada
+
+- `rowptr`: int64 (n + 1 entradas, costo despreciable). `col`: int32 (n < 2³¹). Features: float32 row-major contiguo `[n, F]`.
+- Los kernels reciben punteros crudos y dimensiones; las validaciones (`TORCH_CHECK`) van en el wrapper C++.
+- Se lanza siempre en `c10::cuda::getCurrentCUDAStream()`, seguido de `C10_CUDA_KERNEL_LAUNCH_CHECK()`.

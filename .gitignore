@@ -1,0 +1,13 @@
+__pycache__/
+*.pyc
+*.egg-info/
+.pytest_cache/
+build/
+dist/
+*.so
+.venv/
+# datasets live outside the repo (GNNSPMM_DATA, default ~/data/gnnspmm)
+data/
+# Nsight Compute reports are large; keep summaries in results/ instead
+*.ncu-rep
+*.nsys-rep

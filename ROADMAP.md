@@ -1,0 +1,77 @@
+# ROADMAP
+
+Cada tarea es pequeña (≤ ~1–2 h) y tiene un criterio de **Hecho** verificable.
+Marca `- [x]` al completar y anota la fecha y la sesión. Las decisiones van en `docs/DECISIONS.md`.
+
+---
+
+## Fase 0 — Entorno y scaffolding ✅ (sesión 1, 2026-12-04)
+
+- [x] 0.1 Detectar hardware/entorno y registrarlo en AGENTS.md. **Hecho:** sección Hardware completa; `python scripts/env_report.py` lo reproduce.
+- [x] 0.2 Elegir `-arch` y versiones (ADR-002, ADR-003). **Hecho:** ADRs escritos.
+- [x] 0.3 Estructura de carpetas, `pyproject.toml`, `.gitignore`, venv fuera de OneDrive. **Hecho:** árbol como en AGENTS.md.
+- [x] 0.4 Archivos de memoria: AGENTS.md, CLAUDE.md, ROADMAP.md, docs/DECISIONS.md, docs/SESSION_LOG.md.
+- [x] 0.5 Extensión trivial JIT (`csrc/trivial_kernel.cu`) + `tests/test_env.py`. **Hecho:** `pytest tests/test_env.py` pasa y `compiled_arch()==860`.
+- [x] 0.6 `git init` + primer commit.
+
+## Fase 1 — Datos, simetrización, normalización, CSR y referencia
+
+- [ ] 1.1 `src/gnnspmm/data.py::load_arxiv()` → `Graph` (n, rowptr int64, col int32, X float32, y, splits). Simetrizar (A ∪ Aᵀ), quitar duplicados y self-loops originales, columnas ordenadas por fila. **Hecho:** test que verifica simetría (`A == A.T` en scipy), sin duplicados, columnas ordenadas, n=169 343, y que los splits de OGB tienen el tamaño oficial.
+- [ ] 1.2 Caché en disco de los CSR procesados (`$GNNSPMM_DATA/processed/*.npz`). **Hecho:** la segunda carga de arxiv es < 2 s y da arrays idénticos (hash).
+- [ ] 1.3 `load_reddit()` con verificación explícita (no asumir): ¿simétrico? ¿self-loops? ¿duplicados? Registrar el resultado en DECISIONS (ADR-005) y la normalización aplicada. Pico de RAM medido. **Hecho:** script `scripts/inspect_dataset.py reddit` imprime n, nnz, simetría, #self-loops, #duplicados, histograma de grado; resultado anotado en ADR-005.
+- [ ] 1.4 Normalización `Â = D^{-1/2}(A+I)D^{-1/2}`: `add_self_loops()` y `dinv` (float32). **Hecho:** test con grafo de juguete hecho a mano (4–5 nodos) cuyo Â se calcula a mano.
+- [ ] 1.5 Referencia `torch.sparse`: `ref_spmm(graph, X)` con CSR (`torch.sparse_csr_tensor`, valores explícitos) y una versión densa para grafos pequeños. **Hecho:** test de juguete donde `ref_spmm == Â_dense @ X` (tol 1e-6); en arxiv corre en GPU.
+- [ ] 1.6 Generadores de grafos de prueba (`tests/graphs.py`): filas vacías, grado 1, una fila con ≥ 10⁵ vecinos, estrella, camino, aleatorio (power-law). **Hecho:** fixtures de pytest reutilizables para todas las fases.
+
+## Fase 2 — Kernel CSR de 32 bits propio + harness de benchmark
+
+- [ ] 2.1 `csrc/spmm_csr.cu`: kernel warp-por-fila, valores implícitos (patrón binario de A+I, normalización como escalado de filas; ADR-006). Cada lane procesa columnas de features (F en múltiplos de 32 con `float`/`float4`). **Hecho:** tests vs. `ref_spmm` (rtol=1e-5, atol=1e-5) en juguete + casos borde + arxiv con F ∈ {1, 31, 32, 64, 128, 602}.
+- [ ] 2.2 Variante con valores explícitos (float32 por arista) para comparar 1:1 con cuSPARSE. **Hecho:** tests pasan; el mismo harness corre ambas.
+- [ ] 2.3 Wrapper de cuSPARSE SpMM (`cusparseSpMM`, CSR, `CUSPARSE_SPMM_CSR_ALG2` y default). **Hecho:** test de correctitud + aparece en el benchmark.
+- [ ] 2.4 `bench/harness.py`: CUDA events, warmup (≥10), mediana de N (≥50), semilla fija, flush opcional de L2 entre repeticiones, CSV con metadatos (`envinfo.env_metadata()`: GPU, commit, versiones). **Hecho:** `python bench/bench_spmm.py --dataset arxiv` escribe `results/spmm_arxiv_<fecha>.csv`.
+- [ ] 2.5 Métricas: bytes/arista (índices, valores, rowptr), GB/s efectivo con un modelo de tráfico documentado (bytes mínimos: rowptr + índices + X leído una vez + Y escrito), % del pico teórico. **Hecho:** columnas en el CSV + fórmula documentada en AGENTS.md.
+- [ ] 2.6 `scripts/plot_results.py` que genere gráficos desde los CSV. **Hecho:** PNG en `results/plots/` generado solo a partir del CSV.
+- [ ] 2.7 Benchmark base en Reddit (F = 32, 64, 128, 256): propio vs. cuSPARSE vs. `torch.sparse.mm`. **Hecho:** CSV + gráfico + entrada en SESSION_LOG con los números.
+
+## Fase 3 — A: CSR con índices bit-packed
+
+- [ ] 3.1 Empaquetador en CPU (numpy vectorizado): `pack_bits(col, b)` / `unpack_bits` (formato ADR-007). **Hecho:** round-trip exacto en tests (b = 1…32, incluyendo índices que cruzan el límite entre palabras).
+- [ ] 3.2 Kernel `spmm_bitpacked.cu`: warp por fila; cada lane decodifica un índice con lectura de 64 bits (2 palabras) + shift + máscara, luego `__shfl_sync` para difundirlo. **Hecho:** tests vs. referencia (juguete, bordes, arxiv) con la misma tolerancia que 2.1.
+- [ ] 3.3 Decodificador device-only (kernel que solo desempaqueta a int32) para aislar el costo del decode. **Hecho:** igualdad exacta con `col`.
+- [ ] 3.4 Benchmark A en arxiv y Reddit vs. CSR32 propio, cuSPARSE y torch.sparse. **Hecho:** CSV + gráficos (tiempo, GB/s, bytes/arista) y conclusión de 3–5 líneas en SESSION_LOG.
+- [ ] 3.5 (Opcional) Variante con anchos alineados (b ∈ {16, 24, 32}) para medir el costo de las lecturas desalineadas. **Hecho:** fila extra en el CSV.
+
+## Fase 4 — D: extensión de PyTorch + autograd + GCN
+
+- [ ] 4.1 `torch.autograd.Function` `CompressedSpMM` (forward = kernel; backward = mismo kernel porque Âᵀ = Â). **Hecho:** `torch.autograd.gradcheck` en float64 sobre un grafo de juguete (requiere instanciación double del kernel o comparación del grad contra la referencia en float32).
+- [ ] 4.2 Clase `GCN` de 2 capas (orden XW→ÂXW, dropout, ReLU) con backend seleccionable: `torch_sparse` | `csr32` | `bitpacked` (| `gap` en Fase 5). **Hecho:** un forward con cada backend da las mismas logits (tol 1e-4).
+- [ ] 4.3 `scripts/train_gcn.py` para arxiv (splits OGB, semilla fija, 3 semillas). **Hecho:** accuracy de test de cada backend dentro de ±0.5 pp de la referencia (`torch.sparse` y PyG `GCNConv` con `adj_t`), ~71 % esperado.
+- [ ] 4.4 Entrenar en Reddit full-batch. **Hecho:** accuracy de test registrada (~93–95 % esperado), tiempo por epoch, `max_memory_allocated`; cabe en 6 GB (ver ADR-004).
+- [ ] 4.5 (Opcional) `setup.py` / build AOT. **Hecho:** `pip install -e .` compila las extensiones.
+
+## Fase 5 — B: reordenamientos + gap encoding por bloques
+
+- [ ] 5.1 Reordenamientos `original | degree | bfs | rcm` (`scipy.sparse.csgraph.reverse_cuthill_mckee`) como permutaciones aplicadas a A, X, y, splits. **Hecho:** test de que la GCN/SpMM es equivariante a la permutación (resultado permutado == resultado del grafo permutado).
+- [ ] 5.2 Codificador en CPU de gaps por bloques de 32 (ADR-008): primer elemento absoluto (o gap desde 0), ancho fijo por bloque, metadatos por bloque. **Hecho:** round-trip exacto + reporte de bits/arista por reordenamiento.
+- [ ] 5.3 Kernel de decodificación con prefix sum intra-warp (`__shfl_up_sync`) + kernel SpMM. **Hecho:** igualdad exacta del decode y tests SpMM vs. referencia.
+- [ ] 5.4 Diseño experimental para separar efectos: para cada reordenamiento medir (a) CSR32 (solo localidad), (b) bit-packed (localidad + compresión fija), (c) gap (localidad + compresión adaptativa). **Hecho:** tabla 4×3 de tiempos + bytes/arista; el efecto de la localidad = Δ en CSR32 entre órdenes, el de la compresión = Δ entre formatos con orden fijo.
+- [ ] 5.5 Métrica de localidad independiente del kernel (p. ej., hit rate L2 de Nsight o distancia media |i−j|, ancho de banda de la matriz). **Hecho:** columna en el CSV.
+- [ ] 5.6 Integrar `gap` como backend de la GCN. **Hecho:** accuracy dentro de ±0.5 pp en arxiv y Reddit.
+
+## Fase 6 — Análisis, Nsight Compute y README
+
+- [ ] 6.1 Perfiles `ncu` de los 4–5 kernels en Reddit (F=128): DRAM throughput, L2 hit rate, ocupación, warp stall reasons. **Hecho:** resumen en `results/ncu_summary.csv` + notas en DECISIONS/LOG.
+- [ ] 6.2 Modelo roofline simple (intensidad aritmética vs. pico de BW). **Hecho:** gráfico en `results/plots/`.
+- [ ] 6.3 Gráficos finales reproducibles (`scripts/plot_results.py --all`). **Hecho:** todos los PNG se regeneran desde los CSV.
+- [ ] 6.4 `README.md` con motivación, formatos, resultados, conclusiones y limitaciones. **Hecho:** README revisado; todos los números citados existen en `results/`.
+
+---
+
+## Ideas futuras
+
+- Elias-Fano por fila (acceso aleatorio + compresión cercana al óptimo para listas ordenadas).
+- Features en INT8/FP16 con escalado por fila (reduce el tráfico de X, que domina cuando F es grande).
+- Grafos más grandes que la VRAM: ogbn-products (2.4M nodos), ogbn-papers100M con streaming por particiones; ahí la compresión decide si cabe o no.
+- Fusión SpMM + GEMM (ÂXW en un kernel) y SpMM con múltiples vectores en bloques de filas (row-tiling en shared memory).
+- Reordenamientos más agresivos: Rabbit order, METIS/particionamiento, Gorder.
+- Comparar con formatos de la literatura (CSR5, Merge-path SpMM, GE-SpMM, Sputnik).
