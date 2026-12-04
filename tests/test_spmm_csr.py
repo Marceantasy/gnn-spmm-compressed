@@ -134,12 +134,85 @@ def test_arxiv(F):
 
 @pytest.mark.slow
 def test_reddit_f64():
-    """Rows up to 21 657 neighbors; checks the long-row path on real data."""
+    """Rows up to 21 657 neighbors; binary and values variants on real data."""
     from gnnspmm.data import load_dataset
 
     g = load_dataset("reddit")
     X = _x(g.n, 64)
-    A = DeviceCSR.from_graph(g)
+    A = DeviceCSR.from_graph(g, values=True)
     Y = gcn_aggregate_csr(A, X)
+    Yv = gcn_aggregate_csr_values(A, X)
     del A
-    torch.testing.assert_close(Y, ref_spmm(adj_hat_csr(g), X), rtol=1e-4, atol=1e-5)
+    Yref = ref_spmm(adj_hat_csr(g), X)
+    torch.testing.assert_close(Y, Yref, rtol=1e-4, atol=1e-5)
+    torch.testing.assert_close(Yv, Yref, rtol=1e-4, atol=1e-5)
+
+
+# ---------------------------------------------------------------- task 2.2: explicit values
+from gnnspmm.spmm import gcn_aggregate_csr_values, spmm_csr_values  # noqa: E402
+
+
+@pytest.mark.parametrize("force_scalar", [False, True])
+@pytest.mark.parametrize("F", FS)
+def test_values_vs_ref(small_graph, F, force_scalar):
+    g = small_graph
+    A = DeviceCSR.from_graph(g, values=True)
+    X = _x(g.n, F, seed=F)
+    Y = gcn_aggregate_csr_values(A, X, force_scalar=force_scalar)
+    torch.testing.assert_close(Y, ref_spmm(adj_hat_csr(g), X), rtol=1e-5, atol=1e-6)
+
+
+def test_values_arbitrary_weights():
+    """Not just Â: random weights (incl. negative and zero) on the pattern of A, empty rows."""
+    import graphs
+
+    g = graphs.with_isolated()
+    A = DeviceCSR.from_graph(g, self_loops=False)
+    w = torch.randn(A.nnz, device="cuda")
+    w[0] = 0.0
+    A.values = w
+    X = _x(g.n, 37)
+    rows = np.repeat(np.arange(g.n), g.degrees())
+    D = np.zeros((g.n, g.n))
+    D[rows, g.col] = w.double().cpu().numpy()
+    np.testing.assert_allclose(spmm_csr_values(A, X).cpu().numpy(),
+                               D @ X.double().cpu().numpy(), rtol=1e-5, atol=1e-6)
+
+
+def test_values_and_binary_agree(hub_graph):
+    """Both variants compute the same Â X (different rounding only)."""
+    g = hub_graph
+    A = DeviceCSR.from_graph(g, values=True)
+    X = _x(g.n, 64)
+    torch.testing.assert_close(gcn_aggregate_csr_values(A, X), gcn_aggregate_csr(A, X),
+                               rtol=1e-4, atol=1e-5)
+
+
+def test_values_rejects_bad_inputs():
+    import graphs
+
+    g = graphs.path()
+    A = DeviceCSR.from_graph(g)
+    X = _x(g.n, 8)
+    with pytest.raises(ValueError, match="values=True"):
+        spmm_csr_values(A, X)
+    A.values = torch.ones(A.nnz + 1, device="cuda")
+    with pytest.raises(RuntimeError, match="vals"):
+        spmm_csr_values(A, X)
+    A.values = torch.ones(A.nnz, device="cuda", dtype=torch.float64)
+    with pytest.raises(RuntimeError, match="vals"):
+        spmm_csr_values(A, X)
+    with pytest.raises(ValueError):
+        DeviceCSR.from_graph(g, self_loops=False, values=True)
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("F", [1, 31, 32, 64, 128, 602])
+def test_values_arxiv(F):
+    from gnnspmm.data import load_dataset
+
+    g = load_dataset("arxiv")
+    A = DeviceCSR.from_graph(g, values=True)
+    X = _x(g.n, F)
+    torch.testing.assert_close(gcn_aggregate_csr_values(A, X), ref_spmm(adj_hat_csr(g), X),
+                               rtol=1e-4, atol=1e-5)

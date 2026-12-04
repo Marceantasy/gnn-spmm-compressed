@@ -1,8 +1,12 @@
 """Python API of the custom SpMM kernels.
 
-``DeviceCSR`` holds the pattern of A+I on the GPU plus ``dinv``;
-``gcn_aggregate_csr`` computes Â X as dinv ⊙ ((A+I) (dinv ⊙ X)) (ADR-006,
-variant P). The pre-scaling of X is a separate elementwise torch op.
+``DeviceCSR`` holds the pattern of A+I on the GPU plus ``dinv`` and,
+optionally, Â's explicit float32 values. Every aggregation below has the
+signature ``f(A: DeviceCSR, X) -> Â X`` so the benchmark harness can run them
+interchangeably:
+
+* ``gcn_aggregate_csr``        — binary pattern, dinv ⊙ ((A+I)(dinv ⊙ X)) (ADR-006 P)
+* ``gcn_aggregate_csr_values`` — explicit values (1:1 with cuSPARSE/torch.sparse)
 """
 
 from __future__ import annotations
@@ -14,7 +18,7 @@ import torch
 
 from . import ext
 from .data import Graph
-from .norm import add_self_loops, gcn_dinv
+from .norm import add_self_loops, gcn_dinv, normalized_values
 
 
 @dataclass
@@ -23,13 +27,15 @@ class DeviceCSR:
     rowptr: torch.Tensor  # int64 [n+1]
     col: torch.Tensor  # int32 [nnz]
     dinv: torch.Tensor | None  # float32 [n] (deg(A+I)^-1/2), None without self-loops
+    values: torch.Tensor | None = None  # float32 [nnz] of Â (only if requested)
 
     @property
     def nnz(self) -> int:
         return int(self.col.numel())
 
     @classmethod
-    def from_arrays(cls, rowptr: np.ndarray, col: np.ndarray, device="cuda", dinv=None):
+    def from_arrays(cls, rowptr: np.ndarray, col: np.ndarray, device="cuda", dinv=None,
+                    values=None):
         n = int(rowptr.size - 1)
         if col.size and (col.min() < 0 or col.max() >= n):
             raise ValueError("column index out of range")  # the kernel trusts col
@@ -38,15 +44,24 @@ class DeviceCSR:
             rowptr=torch.from_numpy(np.ascontiguousarray(rowptr, np.int64)).to(device),
             col=torch.from_numpy(np.ascontiguousarray(col, np.int32)).to(device),
             dinv=None if dinv is None else torch.from_numpy(dinv).to(device),
+            values=None if values is None else torch.from_numpy(values).to(device),
         )
 
     @classmethod
-    def from_graph(cls, g: Graph, device="cuda", self_loops: bool = True) -> "DeviceCSR":
-        """Pattern of A+I with dinv (default) or of A alone (``self_loops=False``)."""
+    def from_graph(cls, g: Graph, device="cuda", self_loops: bool = True,
+                   values: bool = False) -> "DeviceCSR":
+        """Pattern of A+I with dinv (default) or of A alone (``self_loops=False``).
+
+        ``values=True`` also uploads Â's float32 values (+4 B/edge: 459 MB on Reddit).
+        """
         if not self_loops:
+            if values:
+                raise ValueError("Â values need self-loops")
             return cls.from_arrays(g.rowptr, g.col, device)
         rp, c = add_self_loops(g.rowptr, g.col, g.n)
-        return cls.from_arrays(rp, c, device, dinv=gcn_dinv(rp))
+        dinv = gcn_dinv(rp)
+        vals = normalized_values(rp, c, dinv) if values else None
+        return cls.from_arrays(rp, c, device, dinv=dinv, values=vals)
 
 
 def spmm_csr_binary(A: DeviceCSR, X: torch.Tensor, row_scale: torch.Tensor | None = None,
@@ -61,3 +76,16 @@ def gcn_aggregate_csr(A: DeviceCSR, X: torch.Tensor, force_scalar: bool = False)
         raise ValueError("DeviceCSR without dinv: build it with self_loops=True")
     Xs = X * A.dinv.unsqueeze(1)
     return spmm_csr_binary(A, Xs, A.dinv, force_scalar)
+
+
+def spmm_csr_values(A: DeviceCSR, X: torch.Tensor, force_scalar: bool = False) -> torch.Tensor:
+    """Y = A · X with A's explicit float32 values (``A.values``)."""
+    if A.values is None:
+        raise ValueError("DeviceCSR without values: build it with values=True")
+    return ext.spmm_csr().spmm_csr_values(A.rowptr, A.col, A.values, X, force_scalar)
+
+
+def gcn_aggregate_csr_values(A: DeviceCSR, X: torch.Tensor,
+                             force_scalar: bool = False) -> torch.Tensor:
+    """Â X with Â's values stored per edge (task 2.2)."""
+    return spmm_csr_values(A, X, force_scalar)
