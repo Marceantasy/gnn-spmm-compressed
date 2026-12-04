@@ -1,0 +1,108 @@
+#!/usr/bin/env python
+"""SpMM benchmark: Y = Â X for every method, over several feature widths (task 2.4).
+
+    python bench/bench_spmm.py --dataset arxiv                 # F = 32 64 128 256
+    python bench/bench_spmm.py --dataset reddit --feat 32 64 128 256 --flush-l2
+
+Writes results/spmm_<dataset>_<YYYYMMDD-HHMM>.csv. Each method is checked
+against torch.sparse (ADR-009 tolerances) before it is timed.
+
+Methods (all on the same device-resident Â):
+  csr32_binary          our kernel, pattern of A+I; X already pre-scaled by dinv
+                        (in a GCN the pre-scaling fuses into the previous op)
+  csr32_binary_prescale same, timing also the X ⊙ dinv pass
+  csr32_values          our kernel with explicit float32 values
+  cusparse_<alg>        cusparseSpMM, alg ∈ default, csr_alg1..3
+  torch_sparse          torch.sparse.mm on a CSR tensor sharing the same arrays
+"""
+
+from __future__ import annotations
+
+import argparse
+import sys
+from pathlib import Path
+
+import torch
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from harness import time_cuda, write_csv  # noqa: E402
+
+from gnnspmm.data import load_dataset  # noqa: E402
+from gnnspmm.spmm import (  # noqa: E402
+    CUSPARSE_ALGS,
+    DeviceCSR,
+    gcn_aggregate_csr,
+    gcn_aggregate_csr_values,
+    gcn_aggregate_cusparse,
+    spmm_csr_binary,
+)
+
+ALL_METHODS = (
+    ["csr32_binary", "csr32_binary_prescale", "csr32_values"]
+    + [f"cusparse_{a}" for a in CUSPARSE_ALGS]
+    + ["torch_sparse"]
+)
+
+
+def make_methods(A: DeviceCSR, X: torch.Tensor) -> dict:
+    """name -> zero-arg callable computing Â X. Inputs are built here, outside timing."""
+    Xs = X * A.dinv.unsqueeze(1)
+    T = torch.sparse_csr_tensor(A.rowptr32, A.col, A.values, size=(A.n, A.n),
+                                check_invariants=False)
+    m = {
+        "csr32_binary": lambda: spmm_csr_binary(A, Xs, A.dinv),
+        "csr32_binary_prescale": lambda: gcn_aggregate_csr(A, X),
+        "csr32_values": lambda: gcn_aggregate_csr_values(A, X),
+        "torch_sparse": lambda: torch.sparse.mm(T, X),
+    }
+    for a in CUSPARSE_ALGS:
+        m[f"cusparse_{a}"] = lambda a=a: gcn_aggregate_cusparse(A, X, a)
+    return m
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--dataset", required=True)
+    ap.add_argument("--feat", type=int, nargs="+", default=[32, 64, 128, 256])
+    ap.add_argument("--methods", nargs="+", default=ALL_METHODS, choices=ALL_METHODS)
+    ap.add_argument("--warmup", type=int, default=10)
+    ap.add_argument("--reps", type=int, default=50)
+    ap.add_argument("--flush-l2", action="store_true")
+    ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--out-dir", type=Path, default=None)
+    args = ap.parse_args(argv)
+    if args.warmup < 10 or args.reps < 50:
+        print("warning: ADR-009 asks for warmup >= 10 and reps >= 50", file=sys.stderr)
+
+    g = load_dataset(args.dataset)
+    A = DeviceCSR.from_graph(g, values=True)
+    _ = A.rowptr32  # build once, outside timing
+    del g
+    rows = []
+    for F in args.feat:
+        gen = torch.Generator(device="cuda").manual_seed(args.seed)
+        X = torch.randn(A.n, F, device="cuda", generator=gen)
+        methods = make_methods(A, X)
+        Yref = methods["torch_sparse"]()
+        for name in args.methods:
+            fn = methods[name]
+            Y = fn()
+            err = (Y - Yref).abs().max().item() if Y.numel() else 0.0
+            torch.testing.assert_close(Y, Yref, rtol=1e-4, atol=1e-5,
+                                       msg=lambda msg: f"{name} F={F}: {msg}")
+            del Y
+            t = time_cuda(fn, warmup=args.warmup, reps=args.reps, flush_l2=args.flush_l2)
+            row = {"dataset": args.dataset, "method": name, "F": F, "n": A.n, "nnz": A.nnz,
+                   "max_abs_err_vs_torch": err, "seed": args.seed, **t.as_dict()}
+            rows.append(row)
+            print(f"{args.dataset:7s} F={F:4d} {name:22s} median {t.median_ms:8.3f} ms "
+                  f"[p10 {t.p10_ms:.3f}, p90 {t.p90_ms:.3f}]", flush=True)
+        del X, Yref, methods
+        torch.cuda.empty_cache()
+    path = write_csv(rows, "spmm", args.dataset, args.out_dir)
+    print(f"wrote {path}")
+    return path
+
+
+if __name__ == "__main__":
+    main()
