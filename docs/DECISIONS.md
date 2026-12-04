@@ -218,5 +218,8 @@ Los baselines (cuSPARSE, `torch.sparse`) reciben valores explícitos. Además se
 - Â X (variante P): `gcn_aggregate_csr` hace `Xs = dinv ⊙ X` en torch (una pasada extra sobre X) y llama al kernel con `row_scale = dinv`. En la GCN se podrá fusionar ese escalado con la operación anterior.
 - El kernel **confía** en que `col ∈ [0, n)`. Eso se valida en el host (`DeviceCSR.from_arrays`); el wrapper C++ valida dtype, device, contigüidad y shapes.
 
+- **Variante con valores (2.2):** es el mismo kernel con el flag de template `VALUES`. Cada lane carga `val[e]` junto con `col[e]` (coalescido), los dos se difunden con `__shfl_sync` y se acumula con `fmaf`. Así, la diferencia con la versión binaria es **solo** el tráfico de valores (+4 B/arista) y una FMA en lugar de una suma, que es lo que queremos aislar al comparar contra cuSPARSE. Los valores son opcionales en `DeviceCSR` (`from_graph(values=True)`) para no gastar 459 MB en Reddit cuando no se usan.
+- **Interfaz común:** toda agregación tiene la firma `f(A: DeviceCSR, X) -> Â X` (`gcn_aggregate_csr`, `gcn_aggregate_csr_values`; después bit-packed y gap), para que el harness (2.4) las trate igual.
+
 **Limitaciones conocidas (a medir en 2.4–2.7):** con F < 128 en la ruta float4 quedan lanes ociosos (con F = 32 trabajan 8 de 32). Para F > 128, `col` se relee una vez por tile. Las alternativas son varias filas por warp con F chico y mantener más tiles en registros; se decide con números.
 
