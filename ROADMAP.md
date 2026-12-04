@@ -46,8 +46,8 @@ Marca `- [x]` al completar y anota la fecha y la sesión. Las decisiones van en 
 
 ## Fase 4 — D: extensión de PyTorch + autograd + GCN
 
-- [ ] 4.1 `torch.autograd.Function` `CompressedSpMM` (forward = kernel; backward = mismo kernel porque Âᵀ = Â). **Hecho:** `torch.autograd.gradcheck` en float64 sobre un grafo de juguete (requiere instanciación double del kernel o comparación del grad contra la referencia en float32).
-- [ ] 4.2 Clase `GCN` de 2 capas (orden XW→ÂXW, dropout, ReLU) con backend seleccionable: `torch_sparse` | `csr32` | `bitpacked`. **Hecho:** un forward con cada backend da las mismas logits (tol 1e-4).
+- [x] 4.1 `torch.autograd.Function` `CompressedSpMM` (forward = kernel; backward = mismo kernel porque Âᵀ = Â). **Hecho:** `torch.autograd.gradcheck` en float64 sobre un grafo de juguete (requiere instanciación double del kernel o comparación del grad contra la referencia en float32). ✔ sesión 2: `src/gnnspmm/autograd.py` (SymmetricAggregate). gradcheck float64 del wiring + grads de csr32/bitpacked = autograd nativo de torch.sparse en float32 (grafos chicos y arxiv).
+- [x] 4.2 Clase `GCN` de 2 capas (orden XW→ÂXW, dropout, ReLU) con backend seleccionable: `torch_sparse` | `csr32` | `bitpacked`. **Hecho:** un forward con cada backend da las mismas logits (tol 1e-4). ✔ sesión 2: `src/gnnspmm/models.py` (GCN con init glorot igual a GCNConv, Aggregator, PyGGCN). Logits y grads iguales entre backends (tol 1e-4).
 - [ ] 4.3 `scripts/train_gcn.py` para arxiv (splits OGB, semilla fija, 3 semillas). **Hecho:** accuracy de test de cada backend dentro de ±0.5 pp de la referencia (`torch.sparse` y PyG `GCNConv` con `adj_t`), ~71 % esperado.
 - [ ] 4.4 Entrenar en Reddit full-batch. **Hecho:** accuracy de test registrada (~93–95 % esperado), tiempo por epoch, `max_memory_allocated`; cabe en 6 GB (ver ADR-004).
 - [ ] 4.5 (Opcional) `setup.py` / build AOT. **Hecho:** `pip install -e .` compila las extensiones.
