@@ -72,23 +72,41 @@ Contexto → Decisión → Alternativas → Consecuencias. No borrar entradas: s
 
 **Alternativas, si no cabe:** hidden 128; `col` de la referencia en int32; mini-batch con muestreo de vecinos (cambia el problema, solo como último recurso).
 
-**Consecuencias.** **El cuello de botella real es la RAM del host durante el preprocesamiento** (edge_index int64 = 1.8 GB más copias). Mitigación: `.wslconfig` con `memory=12GB` y `swap=16GB` (creado el 2026-12-04) y un preprocesamiento cuidadoso con int32 y scipy CSR, en caché (tarea 1.2).
+**Consecuencias.** **El cuello de botella real es la RAM del host durante el preprocesamiento** (edge_index int64 = 1.8 GB más copias). Mitigación: `.wslconfig` con `memory=12GB` y `swap=16GB` (creado el 2026-12-04) y un preprocesamiento cuidadoso con int32 y scipy CSR, en caché (tarea 1.2). **Medido (sesión 2):** pico de 4.32 GiB de RSS al procesar Reddit (ADR-005).
 
 ---
 
 ## ADR-005 — Carga, simetrización y canonicalización de datasets
-**Fecha:** 2026-12-04 · **Estado:** Aceptada (la verificación de Reddit queda pendiente en la tarea 1.3)
+**Fecha:** 2026-12-04 · **Estado:** Aceptada (verificada en la tarea 1.3; las fuentes concretas, en ADR-012)
 
 **Decisión.** Un único pipeline idempotente para todo grafo:
 1. Construir A binaria (sin pesos).
 2. **Simetrizar**: A ← A ∪ Aᵀ. arxiv es dirigido; en Reddit **se verifica y se registra** si ya venía simétrico, pero el paso se aplica igual.
 3. Quitar duplicados y los self-loops originales, y después **añadir I exactamente una vez** (self-loops explícitos en el CSR).
 4. Columnas ordenadas de forma ascendente dentro de cada fila (requisito para el gap encoding).
-5. Guardar `rowptr` int64, `col` int32, `dinv` = (deg(A+I))^{-1/2} float32, X float32 contiguo, y e índices de split.
+5. Guardar `rowptr` int64, `col` int32, X float32 contiguo, y e índices de split (caché `processed/<name>_v<CACHE_VERSION>.npz`). `dinv` = (deg(A+I))^{-1/2} float32 se deriva al usarlo (`norm.gcn_dinv`).
 
 Fuentes: arxiv con `ogb.nodeproppred.NodePropPredDataset` (split oficial por año); Reddit con `torch_geometric.datasets.Reddit` (máscaras train/val/test incluidas). Raíz: `$GNNSPMM_DATA`.
 
-**Hallazgos de Reddit:** _pendiente (tarea 1.3): simétrico, #self-loops, #duplicados_.
+**Hallazgos (tarea 1.3, sesión 2, 2026-12-04; `python scripts/inspect_dataset.py <name> --rebuild`):**
+
+| | arxiv | Reddit |
+|---|---|---|
+| n | 169 343 | 232 965 |
+| aristas dirigidas de entrada | 1 166 243 | 114 615 892 |
+| ¿simétrico de entrada? | **no** | **sí** (A == Aᵀ exacto) |
+| self-loops / duplicados | 0 / 0 | 0 / 0 |
+| pesos ≠ 1 en el npz | — | 0 |
+| nnz(A) canónico | 2 315 598 | 114 615 892 (= `edge_index` de PyG) |
+| nnz(A+I) | 2 484 941 | 114 848 857 |
+| grado min / mediana / media / max | 1 / 6 / 13.7 / 13 161 | 1 / 230 / 492.0 / 21 657 |
+| nodos aislados | 0 | 0 |
+| splits train/valid/test | 90 941 / 29 799 / 48 603 | 153 431 / 23 831 / 55 703 |
+| pico de RSS del preprocesamiento | 0.27 GiB | **4.32 GiB** (72 s) |
+
+En Reddit la simetrización y la deduplicación no cambian nada (se aplican igual, por idempotencia). **Normalización aplicada en ambos:** Â = D^{-1/2}(A+I)D^{-1/2}, con I agregada una vez (`norm.add_self_loops`) y `dinv` = deg(A+I)^{-1/2} en float32 (calculado en float64). Ningún nodo queda con grado 0 en A+I.
+
+**Implementación:** `data.canonicalize_edges` codifica cada arista como una clave int64 `u·n+v`, la ordena in-place y deduplica; devuelve además las estadísticas de la entrada (`Graph.stats`). Self-loops y `dinv` **no** se guardan en la caché: se derivan en la tarea 1.4 (`norm.py`).
 
 **Consecuencias.** Como Â es simétrica, el backward usa el mismo kernel. Los tests comprueban simetría, que no haya duplicados, el orden de las columnas y la diagonal completa.
 
@@ -172,3 +190,19 @@ Los baselines (cuSPARSE, `torch.sparse`) reciben valores explícitos. Además se
 **Alternativas.** (a) Seguir en OneDrive: lento y con riesgo para `.git`. (b) Un remoto git bare en OneDrive con `git push`: más "git-correcto", pero el usuario pidió tener la carpeta con todo. (c) Symlink: OneDrive no sigue symlinks de WSL.
 
 **Consecuencias.** **El espejo es de solo lectura en la práctica**: no editar ahí, porque se sobrescribe (salvo que la protección 2 lo detecte). Los artefactos pesados siguen fuera de ambos (ADR-001). Para restaurar en otra máquina basta con copiar la carpeta de OneDrive a `~/proyectos/`.
+
+---
+
+## ADR-012 — Leer los archivos crudos de OGB y PyG (sin sus clases `Dataset`)
+**Fecha:** 2026-12-04 · **Estado:** Aceptada
+
+**Contexto.** (1) `ogb 1.3.6` vuelve a abrir su propio `processed/data_processed` con `torch.load`, que en torch ≥ 2.6 usa `weights_only=True` y falla (`UnpicklingError`) desde la segunda carga. (2) `torch_geometric.datasets.Reddit.process` arma un `edge_index` int64 y hace `coalesce` en torch, lo que cuesta varios GB de RAM extra. (3) `https://data.dgl.ai` (la URL de PyG para Reddit) rechaza la conexión TLS desde esta red (`SSL_ERROR_SYSCALL`, 2026-12-04).
+
+**Decisión.**
+- arxiv: `NodePropPredDataset` se usa **solo para descargar** (la primera instancia descarga y procesa sin el `torch.load` problemático). Después se leen con pandas los CSV crudos: `raw/{num-node-list,edge,node-feat,node-label}.csv.gz` y `split/time/{train,valid,test}.csv.gz`. `edge.csv` es (fuente, destino).
+- Reddit: se descarga `reddit.zip` (el mismo archivo que usa PyG) de `data.dgl.ai`, con el bucket de origen `https://dgl-data.s3.amazonaws.com/dataset/reddit.zip` como respaldo (sha256 `9a16353c…b372bf`, 1 397 962 821 B). Se leen `reddit_graph.npz` (scipy COO) y `reddit_data.npz` (`feature`, `label`, `node_types` 1/2/3 = train/valid/test), con las mismas semánticas que `Reddit.process`. Las aristas se canonicalizan y se liberan **antes** de cargar X.
+- No se usa `torch.load(weights_only=False)`.
+
+**Alternativas.** (a) `torch.serialization.add_safe_globals` para los tipos de numpy: frágil entre versiones. (b) `weights_only=False`: desactiva una protección para nada. (c) Usar `Reddit` de PyG tal cual: más RAM y depende de la URL caída.
+
+**Consecuencias.** Los tests lentos verifican que los conteos coinciden con PyG/OGB (nnz, splits). La caché (`CACHE_VERSION`) hace que este parseo se pague una sola vez: 4.2 s en arxiv y 72 s en Reddit.

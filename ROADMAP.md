@@ -15,14 +15,14 @@ Marca `- [x]` al completar y anota la fecha y la sesión. Las decisiones van en 
 - [x] 0.6 `git init` + primer commit.
 - [x] 0.7 Repo de trabajo movido a `~/proyectos/gnn-spmm-compressed` + `scripts/sync_to_onedrive.sh` hacia el espejo de OneDrive (ADR-011). **Hecho:** el sync imprime HEAD igual en ambos.
 
-## Fase 1 — Datos, simetrización, normalización, CSR y referencia
+## Fase 1 — Datos, simetrización, normalización, CSR y referencia ✅ (sesión 2, 2026-12-04)
 
-- [ ] 1.1 `src/gnnspmm/data.py::load_arxiv()` → `Graph` (n, rowptr int64, col int32, X float32, y, splits). Simetrizar (A ∪ Aᵀ), quitar duplicados y self-loops originales, columnas ordenadas por fila. **Hecho:** test que verifica simetría (`A == A.T` en scipy), sin duplicados, columnas ordenadas, n=169 343, y que los splits de OGB tienen el tamaño oficial.
-- [ ] 1.2 Caché en disco de los CSR procesados (`$GNNSPMM_DATA/processed/*.npz`). **Hecho:** la segunda carga de arxiv es < 2 s y da arrays idénticos (hash).
-- [ ] 1.3 `load_reddit()` con verificación explícita (no asumir): ¿simétrico? ¿self-loops? ¿duplicados? Registrar el resultado en DECISIONS (ADR-005) y la normalización aplicada. Pico de RAM medido. **Hecho:** script `scripts/inspect_dataset.py reddit` imprime n, nnz, simetría, #self-loops, #duplicados, histograma de grado; resultado anotado en ADR-005.
-- [ ] 1.4 Normalización `Â = D^{-1/2}(A+I)D^{-1/2}`: `add_self_loops()` y `dinv` (float32). **Hecho:** test con grafo de juguete hecho a mano (4–5 nodos) cuyo Â se calcula a mano.
-- [ ] 1.5 Referencia `torch.sparse`: `ref_spmm(graph, X)` con CSR (`torch.sparse_csr_tensor`, valores explícitos) y una versión densa para grafos pequeños. **Hecho:** test de juguete donde `ref_spmm == Â_dense @ X` (tol 1e-6); en arxiv corre en GPU.
-- [ ] 1.6 Generadores de grafos de prueba (`tests/graphs.py`): filas vacías, grado 1, una fila con ≥ 10⁵ vecinos, estrella, camino, aleatorio (power-law). **Hecho:** fixtures de pytest reutilizables para todas las fases.
+- [x] 1.1 `src/gnnspmm/data.py::load_arxiv()` → `Graph` (n, rowptr int64, col int32, X float32, y, splits). Simetrizar (A ∪ Aᵀ), quitar duplicados y self-loops originales, columnas ordenadas por fila. **Hecho:** test que verifica simetría (`A == A.T` en scipy), sin duplicados, columnas ordenadas, n=169 343, y que los splits de OGB tienen el tamaño oficial. ✔ nnz(A) = 2 315 598 (= `ToUndirected` de PyG).
+- [x] 1.2 Caché en disco de los CSR procesados (`$GNNSPMM_DATA/processed/*.npz`). **Hecho:** la segunda carga de arxiv es < 2 s y da arrays idénticos (hash). ✔ 0.16 s arxiv, 2.1 s Reddit (`<name>_v1.npz`, `CACHE_VERSION`).
+- [x] 1.3 `load_reddit()` con verificación explícita (no asumir): ¿simétrico? ¿self-loops? ¿duplicados? Registrar el resultado en DECISIONS (ADR-005) y la normalización aplicada. Pico de RAM medido. **Hecho:** script `scripts/inspect_dataset.py reddit` imprime n, nnz, simetría, #self-loops, #duplicados, histograma de grado; resultado anotado en ADR-005. ✔ simétrico, 0 self-loops, 0 duplicados; pico 4.32 GiB.
+- [x] 1.4 Normalización `Â = D^{-1/2}(A+I)D^{-1/2}`: `add_self_loops()` y `dinv` (float32). **Hecho:** test con grafo de juguete hecho a mano (4–5 nodos) cuyo Â se calcula a mano. ✔ `src/gnnspmm/norm.py`.
+- [x] 1.5 Referencia `torch.sparse`: `ref_spmm(graph, X)` con CSR (`torch.sparse_csr_tensor`, valores explícitos) y una versión densa para grafos pequeños. **Hecho:** test de juguete donde `ref_spmm == Â_dense @ X` (tol 1e-6); en arxiv corre en GPU. ✔ `src/gnnspmm/reference.py` (índices int32 por defecto).
+- [x] 1.6 Generadores de grafos de prueba (`tests/graphs.py`): filas vacías, grado 1, una fila con ≥ 10⁵ vecinos, estrella, camino, aleatorio (power-law). **Hecho:** fixtures de pytest reutilizables para todas las fases. ✔ `tests/graphs.py` + `tests/conftest.py`.
 
 ## Fase 2 — Kernel CSR de 32 bits propio + harness de benchmark
 
