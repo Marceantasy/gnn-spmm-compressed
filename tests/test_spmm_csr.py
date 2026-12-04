@@ -1,0 +1,145 @@
+"""Task 2.1: CSR32 warp-per-row kernel vs. the torch.sparse reference (ADR-009)."""
+import numpy as np
+import pytest
+import torch
+
+from gnnspmm.reference import adj_hat_arrays, adj_hat_csr, ref_spmm
+from gnnspmm.spmm import DeviceCSR, gcn_aggregate_csr, spmm_csr_binary
+
+pytestmark = pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA")
+
+FS = [1, 3, 4, 31, 32, 33, 64, 128, 129, 132, 256, 602]
+
+
+def _x(n, F, seed=0):
+    g = torch.Generator(device="cuda").manual_seed(seed)
+    return torch.randn(n, F, device="cuda", generator=g)
+
+
+def _pattern_dense(rowptr, col, n):
+    D = np.zeros((n, n))
+    rows = np.repeat(np.arange(n), np.diff(rowptr))
+    D[rows, col] = 1.0
+    return D
+
+
+@pytest.mark.parametrize("force_scalar", [False, True])
+@pytest.mark.parametrize("F", [1, 4, 33, 128, 132])
+def test_binary_pattern_with_empty_rows(small_graph, F, force_scalar):
+    """Raw pattern of A (no self-loops): exercises empty rows and degree-1 rows."""
+    g = small_graph
+    A = DeviceCSR.from_graph(g, self_loops=False)
+    X = _x(g.n, F)
+    Y = spmm_csr_binary(A, X, force_scalar=force_scalar)
+    expected = _pattern_dense(g.rowptr, g.col, g.n) @ X.double().cpu().numpy()
+    np.testing.assert_allclose(Y.cpu().numpy(), expected, rtol=1e-5, atol=1e-5)
+    if g.nnz == 0 or (g.degrees() == 0).any():
+        assert torch.all(Y[torch.from_numpy(g.degrees() == 0).cuda()] == 0)
+
+
+@pytest.mark.parametrize("force_scalar", [False, True])
+@pytest.mark.parametrize("F", FS)
+def test_gcn_aggregate_vs_ref(small_graph, F, force_scalar):
+    g = small_graph
+    A = DeviceCSR.from_graph(g)
+    X = _x(g.n, F, seed=F)
+    Y = gcn_aggregate_csr(A, X, force_scalar=force_scalar)
+    Yref = ref_spmm(adj_hat_csr(g), X)
+    torch.testing.assert_close(Y, Yref, rtol=1e-5, atol=1e-6)
+
+
+def test_row_scale():
+    import graphs
+
+    g = graphs.power_law(n=300)
+    A = DeviceCSR.from_graph(g, self_loops=False)
+    X = _x(g.n, 40)
+    s = torch.rand(g.n, device="cuda")
+    torch.testing.assert_close(spmm_csr_binary(A, X, s), s[:, None] * spmm_csr_binary(A, X))
+
+
+def test_unaligned_x_falls_back_to_scalar():
+    """X whose data pointer is not 16-byte aligned must still be correct (F % 4 == 0)."""
+    import graphs
+
+    g = graphs.power_law(n=500)
+    A = DeviceCSR.from_graph(g)
+    buf = _x(g.n * 64 + 1, 1).view(-1)
+    X = buf[1:].view(g.n, 64)  # offset of 4 bytes
+    assert X.is_contiguous() and X.data_ptr() % 16 != 0
+    torch.testing.assert_close(gcn_aggregate_csr(A, X), ref_spmm(adj_hat_csr(g), X),
+                               rtol=1e-5, atol=1e-6)
+
+
+@pytest.mark.parametrize("F", [1, 32, 130])
+def test_hub_row(hub_graph, F):
+    """One row with 10⁵ neighbors: compare against float64 (real-data tolerances)."""
+    import scipy.sparse as sp
+
+    g = hub_graph
+    A = DeviceCSR.from_graph(g)
+    X = _x(g.n, F)
+    Y = gcn_aggregate_csr(A, X).cpu().numpy()
+    rp, c, v = adj_hat_arrays(g)
+    Y64 = sp.csr_matrix((v.astype(np.float64), c, rp), shape=(g.n, g.n)) @ X.double().cpu().numpy()
+    np.testing.assert_allclose(Y, Y64, rtol=1e-4, atol=1e-5)
+
+
+def test_empty_feature_dim_and_no_rows():
+    import graphs
+
+    g = graphs.path()
+    A = DeviceCSR.from_graph(g)
+    assert gcn_aggregate_csr(A, _x(g.n, 0)).shape == (g.n, 0)
+    A0 = DeviceCSR.from_arrays(np.zeros(1, np.int64), np.zeros(0, np.int32))
+    assert spmm_csr_binary(A0, _x(0, 8)).shape == (0, 8)
+
+
+def test_rejects_bad_inputs():
+    import graphs
+
+    g = graphs.path()
+    A = DeviceCSR.from_graph(g)
+    X = _x(g.n, 8)
+    with pytest.raises(RuntimeError, match="float32"):
+        spmm_csr_binary(A, X.double())
+    with pytest.raises(RuntimeError, match="contiguous"):
+        spmm_csr_binary(A, _x(g.n, 16)[:, ::2])
+    with pytest.raises(RuntimeError, match="int32"):
+        from gnnspmm import ext
+        ext.spmm_csr().spmm_csr_binary(A.rowptr, A.col.long(), X)
+    with pytest.raises(RuntimeError, match="CUDA"):
+        spmm_csr_binary(A, X.cpu())
+    with pytest.raises(RuntimeError, match="row_scale"):
+        spmm_csr_binary(A, X, torch.ones(g.n + 1, device="cuda"))
+    with pytest.raises(ValueError):
+        DeviceCSR.from_arrays(np.array([0, 1]), np.array([5], np.int32))
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("F", [1, 31, 32, 64, 128, 602])
+def test_arxiv(F):
+    from gnnspmm.data import load_dataset
+
+    g = load_dataset("arxiv")
+    A = DeviceCSR.from_graph(g)
+    X = _x(g.n, F)
+    Y = gcn_aggregate_csr(A, X)
+    Yref = ref_spmm(adj_hat_csr(g), X)
+    torch.testing.assert_close(Y, Yref, rtol=1e-4, atol=1e-5)
+    if F % 4 == 0:  # also the scalar path on real data
+        torch.testing.assert_close(gcn_aggregate_csr(A, X, force_scalar=True), Yref,
+                                   rtol=1e-4, atol=1e-5)
+
+
+@pytest.mark.slow
+def test_reddit_f64():
+    """Rows up to 21 657 neighbors; checks the long-row path on real data."""
+    from gnnspmm.data import load_dataset
+
+    g = load_dataset("reddit")
+    X = _x(g.n, 64)
+    A = DeviceCSR.from_graph(g)
+    Y = gcn_aggregate_csr(A, X)
+    del A
+    torch.testing.assert_close(Y, ref_spmm(adj_hat_csr(g), X), rtol=1e-4, atol=1e-5)

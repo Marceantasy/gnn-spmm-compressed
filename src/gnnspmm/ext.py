@@ -44,3 +44,9 @@ def _load(name: str, sources: list[str], verbose: bool = False, extra_ldflags=No
 def trivial(verbose: bool = False):
     """Phase-0 smoke-test extension (axpy + compiled_arch)."""
     return _load("gnnspmm_trivial", ["trivial_kernel.cu"], verbose=verbose)
+
+
+@functools.cache
+def spmm_csr(verbose: bool = False):
+    """CSR32 SpMM with implicit values, warp per row (task 2.1)."""
+    return _load("gnnspmm_spmm_csr", ["spmm_csr.cu"], verbose=verbose)
