@@ -88,9 +88,18 @@ def test_bench_spmm_arxiv_smoke(tmp_path):
     path = bench_spmm.main(["--dataset", "arxiv", "--feat", "32", "--warmup", "2", "--reps", "3", "--min-warmup-ms", "20",
                             "--out-dir", str(tmp_path)])
     df = pd.read_csv(path)
-    assert set(df["method"]) == set(bench_spmm.ALL_METHODS)
+    assert set(df["method"]) == set(bench_spmm.DEFAULT_METHODS)
+    assert "cusparse_csr_alg1" not in set(df["method"])
     assert (df["median_ms"] > 0).all() and (df["F"] == 32).all()
     for col in ["bytes_per_edge_index", "bytes_per_edge_values", "bytes_per_edge_format",
                 "traffic_min_bytes", "traffic_gather_bytes", "gbs_min", "gbs_gather",
                 "pct_peak_min", "pct_peak_gather"]:
         assert col in df.columns and df[col].notna().all()
+
+
+@cuda
+def test_write_csv_uses_given_metadata(tmp_path):
+    p = harness.write_csv([{"method": "a", "median_ms": 1.0}], "spmm", "toy", tmp_path,
+                          meta={"git_commit": "start123", "gpu": "G"})
+    df = pd.read_csv(p)
+    assert df.git_commit[0] == "start123" and df.gpu[0] == "G"

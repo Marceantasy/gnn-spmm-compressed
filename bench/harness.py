@@ -113,11 +113,13 @@ def results_path(experiment: str, dataset: str, out_dir: Path | None = None,
 
 
 def write_csv(rows: list[dict], experiment: str, dataset: str,
-              out_dir: Path | None = None, transform=None) -> Path:
+              out_dir: Path | None = None, transform=None, meta: dict | None = None) -> Path:
     """Write rows + environment metadata (same on every row) to a new CSV.
 
     ``transform(df) -> df`` (optional) runs after the metadata is added, e.g.
     ``metrics.add_metrics`` (it reads ``peak_bw_gbs`` from the metadata).
+    ``meta``: metadata captured when the run *started* (recommended for long runs);
+    if omitted it is read now.
     """
     import pandas as pd
 
@@ -125,7 +127,7 @@ def write_csv(rows: list[dict], experiment: str, dataset: str,
 
     if not rows:
         raise ValueError("no rows to write")
-    meta = env_metadata()
+    meta = env_metadata() if meta is None else meta
     stamp = _dt.datetime.now()
     df = pd.DataFrame(rows)
     for k, v in meta.items():

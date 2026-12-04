@@ -44,6 +44,10 @@ ALL_METHODS = (
     + [f"cusparse_{a}" for a in CUSPARSE_ALGS]
     + ["torch_sparse"]
 )
+# cuSPARSE CSR_ALG1 is 3–4.5× slower than the default with row-major X on both
+# datasets and never wins (spmm_{arxiv,reddit}_20261204-*.csv); on Reddit it took
+# ~1/3 of a 20-min run. Excluded by default; pass --methods ... cusparse_csr_alg1 to include it.
+DEFAULT_METHODS = [m for m in ALL_METHODS if m != "cusparse_csr_alg1"]
 
 
 def make_methods(A: DeviceCSR, X: torch.Tensor) -> dict:
@@ -66,7 +70,7 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--dataset", required=True)
     ap.add_argument("--feat", type=int, nargs="+", default=[32, 64, 128, 256])
-    ap.add_argument("--methods", nargs="+", default=ALL_METHODS, choices=ALL_METHODS)
+    ap.add_argument("--methods", nargs="+", default=DEFAULT_METHODS, choices=ALL_METHODS)
     ap.add_argument("--warmup", type=int, default=10)
     ap.add_argument("--reps", type=int, default=50)
     ap.add_argument("--flush-l2", action="store_true")
@@ -78,6 +82,11 @@ def main(argv=None):
     if args.warmup < 10 or args.reps < 50:
         print("warning: ADR-009 asks for warmup >= 10 and reps >= 50", file=sys.stderr)
 
+    # Capture metadata (git commit, versions) *now*: the run can take ~20 min and the
+    # tree must not be allowed to change what the CSV says was measured.
+    from gnnspmm.envinfo import env_metadata
+
+    meta = env_metadata()
     g = load_dataset(args.dataset)
     A = DeviceCSR.from_graph(g, values=True)
     _ = A.rowptr32  # build once, outside timing
@@ -105,7 +114,7 @@ def main(argv=None):
                   f"[p10 {t.p10_ms:.3f}, p90 {t.p90_ms:.3f}]", flush=True)
         del X, Yref, methods
         torch.cuda.empty_cache()
-    path = write_csv(rows, "spmm", args.dataset, args.out_dir, transform=add_metrics)
+    path = write_csv(rows, "spmm", args.dataset, args.out_dir, transform=add_metrics, meta=meta)
     print(f"wrote {path}")
     _print_summary(path)
     return path

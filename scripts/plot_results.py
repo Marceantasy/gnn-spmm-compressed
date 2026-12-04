@@ -97,8 +97,12 @@ def _direct_labels(ax, items, min_gap=0.06):
     shift = (0.02 - lo) if lo < 0.02 else (0.98 - hi) if hi > 0.98 else 0.0
     for p in pts:
         y = p["y"] + shift
-        ax.plot([1.02], [y], transform=ax.transAxes, marker=p["marker"], color=p["color"],
-                markersize=6, markeredgecolor=SURFACE, clip_on=False, linestyle="none")
+        if p["marker"] == "--":  # reference line (e.g. peak): dashed glyph, no marker
+            ax.plot([1.005, 1.03], [y, y], transform=ax.transAxes, color=p["color"],
+                    linewidth=1, linestyle="--", clip_on=False)
+        else:
+            ax.plot([1.02], [y], transform=ax.transAxes, marker=p["marker"], color=p["color"],
+                    markersize=6, markeredgecolor=SURFACE, clip_on=False, linestyle="none")
         ax.annotate(p["text"], xy=(1.04, y), xycoords="axes fraction", va="center", ha="left",
                     fontsize=9, color=TEXT, annotation_clip=False)
 
@@ -151,7 +155,8 @@ def _lines(ax, d, ycol, band=None):
 def _finish(fig, ax, items, path, note):
     _direct_labels(ax, items)
     # Legend in one row between title and plot, never over the data.
-    ax.legend(loc="lower left", bbox_to_anchor=(0, 1.0), ncol=len(items), frameon=False,
+    n_series = sum(1 for it in items if it[4] != "--")
+    ax.legend(loc="lower left", bbox_to_anchor=(0, 1.0), ncol=max(n_series, 1), frameon=False,
               fontsize=8.5, labelcolor=TEXT, handlelength=1.8, columnspacing=1.2,
               borderaxespad=0.2)
     import textwrap
@@ -214,9 +219,8 @@ def plot_csv(csv: Path, out_dir: Path = PLOTS) -> list[Path]:
     items = _lines(ax, d, "gbs_gather")
     if np.isfinite(peak):
         ax.axhline(peak, color=REF_LINE, linewidth=1, linestyle="--", zorder=1)
-        ax.annotate(f"pico teórico {peak:.1f} GB/s", xy=(0.5, peak), xycoords=("axes fraction", "data"),
-                    xytext=(0, 4), textcoords="offset points", fontsize=8.5, color=TEXT_2,
-                    ha="center")
+        # Labeled in the direct-label column (never over the data): lines can sit on it.
+        items.append((Fs[-1], peak, f"pico teórico {peak:.1f} GB/s", REF_LINE, "--"))
     _x_axis(ax, Fs)
     ax.set_ylim(0, max(d.gbs_gather.max(), peak if np.isfinite(peak) else 0) * 1.12)
     p = out_dir / f"{stem}_gbs.png"
