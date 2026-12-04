@@ -72,7 +72,7 @@ Contexto → Decisión → Alternativas → Consecuencias. No borrar entradas: s
 
 **Alternativas, si no cabe:** hidden 128; `col` de la referencia en int32; mini-batch con muestreo de vecinos (cambia el problema, solo como último recurso).
 
-**Consecuencias.** **El cuello de botella real es la RAM del host durante el preprocesamiento** (edge_index int64 = 1.8 GB más copias). Recomendación: `.wslconfig` con `memory=12GB` y `swap=16GB`, y un preprocesamiento cuidadoso con int32 y scipy CSR, en caché (tarea 1.2).
+**Consecuencias.** **El cuello de botella real es la RAM del host durante el preprocesamiento** (edge_index int64 = 1.8 GB más copias). Mitigación: `.wslconfig` con `memory=12GB` y `swap=16GB` (creado el 2026-12-04) y un preprocesamiento cuidadoso con int32 y scipy CSR, en caché (tarea 1.2).
 
 ---
 
