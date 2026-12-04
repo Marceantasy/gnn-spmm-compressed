@@ -275,3 +275,8 @@ Los baselines (cuSPARSE, `torch.sparse`) reciben valores explícitos. Además se
 - Tres de esos colores están por debajo de 3:1 de contraste sobre blanco. Para compensarlo, cada línea tiene **un marcador distinto** y **una etiqueta directa** en su extremo (con anti-colisión), además de la leyenda en una fila arriba del gráfico. La vista de tabla es el CSV.
 - Solo modo claro (PNG estáticos para el README y los informes).
 
+**Agregado en la tarea 2.7 (sesión 2) — Reddit y cambios en la corrida por defecto:**
+- `results/spmm_reddit_20261204-1908.csv` (commit `450f259`, ~20 min). Throttling monitoreado con `nvidia-smi -l 5`: reloj SM estable en 1725 MHz y memoria en 5486 MHz durante toda la corrida, 77–81 °C, y 235 de 240 muestras sin razón de throttling activa (las 5 restantes, SW power cap breve). Dispersión p10–p90 ≤ 0.6 %.
+- **`cusparse_csr_alg1` queda excluido por defecto** (`DEFAULT_METHODS`, pedido del usuario): es 3–4.5× más lento en ambos datasets, nunca gana y en Reddit consumió ~1/3 de la corrida. Se puede incluir con `--methods`.
+- **Los metadatos se capturan al inicio de la corrida** (`write_csv(..., meta=...)`). Antes se leían al escribir el CSV, así que un commit hecho durante una corrida larga se habría registrado como si fuera el que se midió.
+
