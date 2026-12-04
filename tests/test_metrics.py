@@ -60,3 +60,20 @@ def test_all_bench_methods_have_a_model():
     df = pd.DataFrame([_row(m) for m in bench_spmm.ALL_METHODS])
     out = metrics.add_metrics(df, peak_gbs=1.0)
     assert (out.traffic_gather_bytes >= out.traffic_min_bytes).all()  # nnz >= n here
+
+
+
+def test_bitpacked_bytes_by_hand():
+    # n = 1000 -> b = 10; nnz = 40 -> ceil(400/32) = 13 words + 2 pad = 15 words = 60 B
+    df = metrics.add_metrics(pd.DataFrame([_row("bitpacked", n=1000), _row("bitpacked_b24", n=1000),
+                                           _row("bitpacked_b32", n=1000)]), peak_gbs=1.0)
+    assert df.bytes_per_edge_index[0] == pytest.approx(60 / 40)
+    assert df.bytes_per_edge_index[1] == pytest.approx(4 * (30 + 2) / 40)  # 24·40/32 = 30 words
+    assert df.bytes_per_edge_index[2] == pytest.approx(4 * (40 + 2) / 40)
+    assert df.bytes_per_edge_values[0] == 0
+    assert df.traffic_min_bytes[0] == 8 * 1001 + 60 + 4 * 1000 + 2 * 1000 * 8 * 4
+
+
+@pytest.mark.parametrize("n,b", [(2, 1), (1024, 10), (1025, 11), (232_965, 18)])
+def test_bitpacked_width_exact(n, b):
+    assert int(metrics.bitpacked_width("bitpacked", n)) == b

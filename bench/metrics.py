@@ -7,7 +7,7 @@ Per-method storage (``format_bytes``), in bytes:
 
   rowptr   offsets: int64 (8·(n+1)) for our kernels, int32 (4·(n+1)) for
            cuSPARSE / torch.sparse (they need offsets and indices of one type)
-  index    column indices: 4·nnz for CSR32 (bit-packed/gap add their own)
+  index    column indices: 4·nnz for CSR32; bit-packed: 4·(ceil(nnz·b/32) + 2)
   values   explicit edge values: 4·nnz, or 0 for the binary (pattern) kernels
   aux      per-row vectors read by the kernel: dinv as row_scale (4·n)
   extra_x  extra full passes over n×F float32 outside the SpMM itself
@@ -28,10 +28,20 @@ strict upper bound for tiny F).
 
 from __future__ import annotations
 
+import re
+
 import numpy as np
 import pandas as pd
 
 F32 = 4
+
+
+def bitpacked_width(method: str, n) -> np.ndarray:
+    """b for "bitpacked" (⌈log₂ n⌉, ADR-007) or "bitpacked_b<NN>" (forced width, task 3.5)."""
+    m = re.fullmatch(r"bitpacked_b(\d+)", method)
+    if m:
+        return np.asarray(int(m.group(1)), np.int64)
+    return np.asarray(max(1, (int(n) - 1).bit_length()), np.int64)  # exact, as ADR-007
 
 
 def format_bytes(method: str, n, nnz, F) -> dict:
@@ -44,6 +54,11 @@ def format_bytes(method: str, n, nnz, F) -> dict:
             d["extra_x"] = 2 * n * F * F32 + F32 * n
     elif method == "csr32_values":
         d = dict(rowptr=8 * (n + 1), index=4 * nnz, values=F32 * nnz, aux=z, extra_x=z)
+    elif method == "bitpacked" or method.startswith("bitpacked_b"):
+        # ADR-007 stream: ceil(nnz·b/32) words + 2 padding words; pattern only (dinv as row_scale)
+        b = bitpacked_width(method, n)
+        index = 4 * ((nnz * b + 31) // 32 + 2)
+        d = dict(rowptr=8 * (n + 1), index=index, values=z, aux=F32 * n, extra_x=z)
     elif method.startswith("cusparse_") or method == "torch_sparse":
         d = dict(rowptr=4 * (n + 1), index=4 * nnz, values=F32 * nnz, aux=z, extra_x=z)
     else:

@@ -7,9 +7,11 @@
 
 For each CSV, writes results/plots/<csv stem>_{time,slowdown,gbs}.png:
 
-  time      median time vs F (log–log), p10–p90 as a thin band
-  slowdown  median time / best cuSPARSE algorithm at the same F (1.0 = parity)
-  gbs       effective GB/s under the gather model, with the theoretical peak
+  time         median time vs F (log–log), p10–p90 as a thin band
+  slowdown     median time / best cuSPARSE algorithm at the same F (1.0 = parity)
+  gbs          effective GB/s under the gather model, with the theoretical peak
+  compression  (only if bit-packed rows exist) time(bit-packed, b) / time(CSR32) vs F
+  bytes        (idem) storage bytes per edge of each format (index + values + rowptr)
 
 Metric columns are recomputed with bench/metrics.add_metrics when missing
 (older CSVs). Colors follow the *method* (fixed slot per method, never by rank),
@@ -225,6 +227,90 @@ def plot_csv(csv: Path, out_dir: Path = PLOTS) -> list[Path]:
     ax.set_ylim(0, max(d.gbs_gather.max(), peak if np.isfinite(peak) else 0) * 1.12)
     p = out_dir / f"{stem}_gbs.png"
     _finish(fig, ax, items, p, note + " · gather: nnz·F·4 B de X + formato + Y (AGENTS.md)")
+    outs.append(p)
+
+    outs += plot_compression(raw, csv, out_dir, note)
+    return outs
+
+
+# Ordinal ramp for bit-packed widths (validated with validate_palette.js --ordinal):
+# darker = narrower = more compressed.
+WIDTH_RAMP = {32: "#84b9f3", 24: "#338ced", 18: "#0f4a96"}
+WIDTH_MARKERS = {32: "o", 24: "s", 18: "v"}
+FORMAT_LABELS = {
+    "csr32_binary": "CSR32 binario",
+    "bitpacked": "Bit-packed",
+    "bitpacked_b24": "Bit-packed b=24",
+    "bitpacked_b32": "Bit-packed b=32",
+    "csr32_values": "CSR32 + valores",
+    "cusparse_default": "cuSPARSE / torch (int32 + valores)",
+}
+
+
+def plot_compression(raw: pd.DataFrame, csv: Path, out_dir: Path, note: str) -> list[Path]:
+    """Bit-packed vs CSR32 (same kernel; only the index source differs) and bytes/edge."""
+    from metrics import add_metrics, bitpacked_width
+
+    df = raw if "bytes_per_edge_format" in raw else add_metrics(raw)
+    bp = df[df.method.str.startswith("bitpacked")]
+    if bp.empty:
+        return []
+    dataset = df.dataset.iloc[0]
+    csr = df[df.method == "csr32_binary"].set_index("F").median_ms
+    Fs = sorted(bp.F.unique())
+    outs = []
+
+    fig, ax = plt.subplots(figsize=(8, 4.8))
+    _style(ax, f"Bit-packed vs. CSR32 en {dataset}: tiempo relativo (menor es mejor)",
+           "tiempo bit-packed / tiempo CSR32")
+    ax.axhline(1.0, color=REF_LINE, linewidth=1, linestyle="--", zorder=1)
+    items = []
+    for method in sorted(bp.method.unique(), key=lambda m: -int(bitpacked_width(m, df.n.iloc[0]))):
+        s = bp[bp.method == method].sort_values("F")
+        b = int(bitpacked_width(method, s.n.iloc[0]))
+        color, marker = WIDTH_RAMP.get(b, TEXT_2), WIDTH_MARKERS.get(b, "D")
+        label = f"b = {b}" + (" (⌈log₂ n⌉)" if method == "bitpacked" else "")
+        y = (s.set_index("F").median_ms / csr).loc[s.F].to_numpy()
+        ax.plot(s.F, y, color=color, linewidth=2, marker=marker, markersize=6.5,
+                markeredgecolor=SURFACE, markeredgewidth=1.5, label=label, zorder=3)
+        items.append((s.F.iloc[-1], y[-1], label, color, marker))
+    _x_axis(ax, Fs)
+    lo = min(ax.get_ylim()[0], 0.95)
+    hi = max(ax.get_ylim()[1], 1.05)
+    ax.set_ylim(lo, hi)
+    p = out_dir / f"{csv.stem}_compression.png"
+    _finish(fig, ax, items, p, note + " · mismo kernel; solo cambia cómo se obtiene el índice")
+    outs.append(p)
+
+    # bytes per edge (format storage; independent of F)
+    one = df[df.F == df.F.min()]
+    order = [m for m in FORMAT_LABELS if m in set(one.method)]
+    vals = [float(one[one.method == m].bytes_per_edge_format.iloc[0]) for m in order]
+    fig, ax = plt.subplots(figsize=(8, 0.55 * len(order) + 1.6))
+    ax.set_facecolor(SURFACE)
+    ax.set_title(f"Bytes por arista del formato en {dataset} (índices + valores + rowptr)",
+                 loc="left", color=TEXT, fontsize=12, pad=12)
+    ypos = np.arange(len(order))[::-1]
+    ax.barh(ypos, vals, height=0.6, color=SERIES["csr32_binary"][0], edgecolor=SURFACE, linewidth=2)
+    for y, v in zip(ypos, vals):
+        ax.annotate(f"{v:.2f} B", xy=(v, y), xytext=(4, 0), textcoords="offset points",
+                    va="center", fontsize=9, color=TEXT)
+    ax.set_yticks(ypos)
+    ax.set_yticklabels([FORMAT_LABELS[m] for m in order], color=TEXT, fontsize=9)
+    ax.set_xlabel("bytes / arista", color=TEXT_2, fontsize=10)
+    ax.tick_params(colors=TEXT_2, labelsize=9, length=0)
+    ax.grid(True, axis="x", color=GRID, linewidth=0.8)
+    ax.set_axisbelow(True)
+    for side in ("top", "right", "left"):
+        ax.spines[side].set_visible(False)
+    ax.set_xlim(0, max(vals) * 1.15)
+    import textwrap
+
+    fig.text(0.01, -0.02, "\n".join(textwrap.wrap(f"Fuente: results/{csv.name}", 150)),
+             color=TEXT_2, fontsize=7.5, ha="left", va="top")
+    p = out_dir / f"{csv.stem}_bytes.png"
+    fig.savefig(p, dpi=150, facecolor=SURFACE, bbox_inches="tight")
+    plt.close(fig)
     outs.append(p)
     return outs
 

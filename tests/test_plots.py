@@ -16,7 +16,8 @@ def _fake_csv(path, with_metrics=False):
     for F in (32, 64, 128):
         for m, t in [("csr32_binary", 2.0), ("csr32_values", 2.1), ("csr32_binary_prescale", 2.3),
                      ("cusparse_default", 1.0), ("cusparse_csr_alg2", 1.01),
-                     ("cusparse_csr_alg1", 3.0), ("torch_sparse", 1.1)]:
+                     ("cusparse_csr_alg1", 3.0), ("torch_sparse", 1.1), ("bitpacked", 1.95),
+                     ("bitpacked_b24", 1.98), ("bitpacked_b32", 2.01)]:
             med = t * F / 32
             rows.append(dict(dataset="toy", method=m, F=F, n=1000, nnz=20000, median_ms=med,
                              p10_ms=med * 0.98, p90_ms=med * 1.02, reps=50, gpu="X",
@@ -35,7 +36,8 @@ def _fake_csv(path, with_metrics=False):
 def test_plot_csv_writes_three_pngs(tmp_path, with_metrics):
     csv = _fake_csv(tmp_path / "spmm_toy_20261204-1200.csv", with_metrics)
     outs = plot_results.plot_csv(csv, tmp_path / "plots")
-    assert [o.name for o in outs] == [f"spmm_toy_20261204-1200_{k}.png" for k in ("time", "slowdown", "gbs")]
+    kinds = ("time", "slowdown", "gbs", "compression", "bytes")
+    assert [o.name for o in outs] == [f"spmm_toy_20261204-1200_{k}.png" for k in kinds]
     for o in outs:
         assert o.stat().st_size > 10_000 and o.read_bytes()[:4] == b"\x89PNG"
 

@@ -15,6 +15,8 @@ Methods (all on the same device-resident Â):
   csr32_values          our kernel with explicit float32 values
   cusparse_<alg>        cusparseSpMM, alg ∈ default, csr_alg1..3
   torch_sparse          torch.sparse.mm on a CSR tensor sharing the same arrays
+  bitpacked             bit-packed indices, b = ⌈log₂ n⌉ (ADR-007; same kernel as csr32_binary)
+  bitpacked_b24/_b32    forced byte/word-aligned widths (task 3.5: cost of unaligned decode)
 """
 
 from __future__ import annotations
@@ -32,17 +34,21 @@ from metrics import add_metrics  # noqa: E402
 from gnnspmm.data import load_dataset  # noqa: E402
 from gnnspmm.spmm import (  # noqa: E402
     CUSPARSE_ALGS,
+    DeviceBitPacked,
     DeviceCSR,
     gcn_aggregate_csr,
     gcn_aggregate_csr_values,
     gcn_aggregate_cusparse,
+    spmm_bitpacked_binary,
     spmm_csr_binary,
 )
 
+BITPACKED_METHODS = {"bitpacked": None, "bitpacked_b24": 24, "bitpacked_b32": 32}
 ALL_METHODS = (
     ["csr32_binary", "csr32_binary_prescale", "csr32_values"]
     + [f"cusparse_{a}" for a in CUSPARSE_ALGS]
     + ["torch_sparse"]
+    + list(BITPACKED_METHODS)
 )
 # cuSPARSE CSR_ALG1 is 3–4.5× slower than the default with row-major X on both
 # datasets and never wins (spmm_{arxiv,reddit}_20261204-*.csv); on Reddit it took
@@ -50,8 +56,11 @@ ALL_METHODS = (
 DEFAULT_METHODS = [m for m in ALL_METHODS if m != "cusparse_csr_alg1"]
 
 
-def make_methods(A: DeviceCSR, X: torch.Tensor) -> dict:
-    """name -> zero-arg callable computing Â X. Inputs are built here, outside timing."""
+def make_methods(A: DeviceCSR, X: torch.Tensor, packed: dict | None = None) -> dict:
+    """name -> zero-arg callable computing Â X. Inputs are built here, outside timing.
+
+    ``packed``: method name -> DeviceBitPacked (same A+I, built once per run).
+    """
     Xs = X * A.dinv.unsqueeze(1)
     T = torch.sparse_csr_tensor(A.rowptr32, A.col, A.values, size=(A.n, A.n),
                                 check_invariants=False)
@@ -63,6 +72,8 @@ def make_methods(A: DeviceCSR, X: torch.Tensor) -> dict:
     }
     for a in CUSPARSE_ALGS:
         m[f"cusparse_{a}"] = lambda a=a: gcn_aggregate_cusparse(A, X, a)
+    for name, B in (packed or {}).items():  # pre-scaled X, like csr32_binary
+        m[name] = lambda B=B: spmm_bitpacked_binary(B, Xs, B.dinv)
     return m
 
 
@@ -90,12 +101,14 @@ def main(argv=None):
     g = load_dataset(args.dataset)
     A = DeviceCSR.from_graph(g, values=True)
     _ = A.rowptr32  # build once, outside timing
+    packed = {name: DeviceBitPacked.from_graph(g, b=b)
+              for name, b in BITPACKED_METHODS.items() if name in args.methods}
     del g
     rows = []
     for F in args.feat:
         gen = torch.Generator(device="cuda").manual_seed(args.seed)
         X = torch.randn(A.n, F, device="cuda", generator=gen)
-        methods = make_methods(A, X)
+        methods = make_methods(A, X, packed)
         Yref = methods["torch_sparse"]()
         for name in args.methods:
             fn = methods[name]
@@ -106,7 +119,8 @@ def main(argv=None):
             del Y
             t = time_cuda(fn, warmup=args.warmup, reps=args.reps, flush_l2=args.flush_l2,
                           min_warmup_ms=args.min_warmup_ms)
-            row = {"dataset": args.dataset, "method": name, "F": F, "n": A.n, "nnz": A.nnz,
+            b = packed[name].b if name in packed else None
+            row = {"dataset": args.dataset, "method": name, "F": F, "n": A.n, "nnz": A.nnz, "b": b,
                    "max_abs_err_vs_torch": err, "seed": args.seed,
                    **t.as_dict()}
             rows.append(row)
