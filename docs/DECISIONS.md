@@ -262,3 +262,16 @@ Los baselines (cuSPARSE, `torch.sparse`) reciben valores explícitos. Además se
 - **Decisión:** `time_cuda(..., min_warmup_ms=300)` corre `max(warmup, las iteraciones necesarias para llegar a 300 ms)`. El CSV registra `warmup` (iteraciones reales) y `warmup_ms`. Se borraron sin commitear dos CSV con el artefacto (18:31 y 18:32). En `spmm_arxiv_20261204-1827.csv` (commiteado) solo está afectado el p90 de `csr32_binary` con F = 32; la mediana coincide con la nueva corrida.
 - **Modelos de tráfico** (`bench/metrics.py`, fórmulas en AGENTS.md): *min* (X una vez) y *gather* (una fila de X por arista). En arxiv, cuSPARSE da 16–25 GB/s con *min* (no informativo) y 121–139 GB/s con *gather*, es decir **hasta 105 % del pico**: hay reuso real en L2, así que *gather* no es una cota superior estricta. Para comparar formatos se usa el **tiempo**; los GB/s son para interpretar.
 
+---
+
+## ADR-016 — Gráficos de resultados (tarea 2.6)
+**Fecha:** 2026-12-04 · **Estado:** Aceptada
+
+**Decisión.**
+- `scripts/plot_results.py` lee **solo** CSV de `results/`. Si al CSV le faltan las columnas de métricas, las recalcula con `bench/metrics.add_metrics`. Por defecto grafica el CSV más reciente de cada dataset; con `--all`, todos. Salida: `results/plots/<csv stem>_{time,slowdown,gbs}.png`. La nota al pie de cada figura dice de qué CSV, GPU y commit viene, y qué algoritmo de cuSPARSE ganó para cada F.
+- Tres figuras, **un solo eje Y cada una** (nada de doble eje): tiempo vs. F (log–log, banda p10–p90); **tiempo relativo al mejor cuSPARSE** (1.0 = paridad; es el gráfico principal para comparar formatos); GB/s con el modelo gather y una línea en el pico teórico.
+- Series: los métodos del proyecto más `cuSPARSE (mejor alg.)`, que es el mínimo por F entre los 4 algoritmos. `csr32_binary_prescale` y los algoritmos individuales de cuSPARSE quedan solo en el CSV.
+- **Color fijo por entidad** (nunca por rango), tomado de la paleta de referencia validada con `validate_palette.js` (CVD ΔE ≥ 11.8, normal ≥ 23.8 entre adyacentes): CSR32 binario azul `#257de0`, CSR32 + valores naranja `#f47230`, cuSPARSE aqua `#00b894`, torch.sparse amarillo `#f2a600`, y ya **reservados** bit-packed magenta `#ee7fac` y gap verde `#008a17`, para que los colores no cambien cuando aparezcan en las Fases 3 y 5.
+- Tres de esos colores están por debajo de 3:1 de contraste sobre blanco. Para compensarlo, cada línea tiene **un marcador distinto** y **una etiqueta directa** en su extremo (con anti-colisión), además de la leyenda en una fila arriba del gráfico. La vista de tabla es el CSV.
+- Solo modo claro (PNG estáticos para el README y los informes).
+
