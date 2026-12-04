@@ -49,6 +49,25 @@ class L2Flusher:
         self.buf.fill_(1.0)
 
 
+def gpu_spinup(seconds: float = 1.0, device="cuda") -> float:
+    """Keep the GPU busy for ~``seconds`` so clocks leave idle (P8, ~210 MHz on this laptop).
+
+    Count-based warmup alone is not enough: 10 × 5 ms = 50 ms left the first
+    configuration of a run with a 21 % p10–p90 spread (ADR-015). Returns the
+    seconds actually spent.
+    """
+    import time
+
+    a = torch.randn(2048, 2048, device=device)
+    t0 = time.perf_counter()
+    while time.perf_counter() - t0 < seconds:
+        for _ in range(10):
+            a = a @ a
+            a.div_(a.abs().amax() + 1e-6)
+        torch.cuda.synchronize()
+    return time.perf_counter() - t0
+
+
 def time_cuda(fn: Callable[[], object], warmup: int = 10, reps: int = 50,
               flush_l2: bool = False) -> Timing:
     """Time ``fn()`` (which launches GPU work on the current stream).

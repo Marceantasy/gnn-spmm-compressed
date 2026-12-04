@@ -39,6 +39,12 @@ def test_time_cuda_scales_with_work():
 
 
 @cuda
+def test_gpu_spinup_duration():
+    spent = harness.gpu_spinup(0.2)
+    assert 0.2 <= spent < 2.0
+
+
+@cuda
 def test_time_cuda_rejects_bad_args():
     with pytest.raises(ValueError):
         harness.time_cuda(lambda: None, reps=0)
@@ -69,7 +75,7 @@ def test_write_csv_has_metadata(tmp_path):
 def test_bench_spmm_arxiv_smoke(tmp_path):
     import bench_spmm
 
-    path = bench_spmm.main(["--dataset", "arxiv", "--feat", "32", "--warmup", "2", "--reps", "3",
+    path = bench_spmm.main(["--dataset", "arxiv", "--feat", "32", "--warmup", "2", "--reps", "3", "--spinup-s", "0.1",
                             "--out-dir", str(tmp_path)])
     df = pd.read_csv(path)
     assert set(df["method"]) == set(bench_spmm.ALL_METHODS)
