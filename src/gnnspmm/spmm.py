@@ -7,6 +7,7 @@ interchangeably:
 
 * ``gcn_aggregate_csr``        — binary pattern, dinv ⊙ ((A+I)(dinv ⊙ X)) (ADR-006 P)
 * ``gcn_aggregate_csr_values`` — explicit values (1:1 with cuSPARSE/torch.sparse)
+* ``gcn_aggregate_cusparse``   — cusparseSpMM baseline (explicit values, ``alg`` 0–3)
 """
 
 from __future__ import annotations
@@ -28,10 +29,20 @@ class DeviceCSR:
     col: torch.Tensor  # int32 [nnz]
     dinv: torch.Tensor | None  # float32 [n] (deg(A+I)^-1/2), None without self-loops
     values: torch.Tensor | None = None  # float32 [nnz] of Â (only if requested)
+    _rowptr32: torch.Tensor | None = None  # int32 copy for cuSPARSE, built once on demand
 
     @property
     def nnz(self) -> int:
         return int(self.col.numel())
+
+    @property
+    def rowptr32(self) -> torch.Tensor:
+        """int32 row offsets (cuSPARSE needs offsets and column indices of the same type)."""
+        if self._rowptr32 is None:
+            if self.nnz >= 2**31:
+                raise ValueError("nnz too large for int32 row offsets")
+            self._rowptr32 = self.rowptr.to(torch.int32)
+        return self._rowptr32
 
     @classmethod
     def from_arrays(cls, rowptr: np.ndarray, col: np.ndarray, device="cuda", dinv=None,
@@ -89,3 +100,14 @@ def gcn_aggregate_csr_values(A: DeviceCSR, X: torch.Tensor,
                              force_scalar: bool = False) -> torch.Tensor:
     """Â X with Â's values stored per edge (task 2.2)."""
     return spmm_csr_values(A, X, force_scalar)
+
+
+CUSPARSE_ALGS = {"default": 0, "csr_alg1": 1, "csr_alg2": 2, "csr_alg3": 3}
+
+
+def gcn_aggregate_cusparse(A: DeviceCSR, X: torch.Tensor, alg: int | str = 0) -> torch.Tensor:
+    """Â X via ``cusparseSpMM`` (task 2.3). ``alg``: 0/"default", 1–3/"csr_alg1".."csr_alg3"."""
+    if A.values is None:
+        raise ValueError("DeviceCSR without values: build it with values=True")
+    alg = CUSPARSE_ALGS[alg] if isinstance(alg, str) else alg
+    return ext.spmm_cusparse().spmm_cusparse(A.rowptr32, A.col, A.values, X, alg)

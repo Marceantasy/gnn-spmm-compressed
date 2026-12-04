@@ -50,3 +50,10 @@ def trivial(verbose: bool = False):
 def spmm_csr(verbose: bool = False):
     """CSR32 SpMM with implicit values, warp per row (task 2.1)."""
     return _load("gnnspmm_spmm_csr", ["spmm_csr.cu"], verbose=verbose)
+
+
+@functools.cache
+def spmm_cusparse(verbose: bool = False):
+    """cuSPARSE SpMM baseline (task 2.3); links libcusparse from CUDA_HOME/lib64."""
+    return _load("gnnspmm_spmm_cusparse", ["spmm_cusparse.cu"], verbose=verbose,
+                 extra_ldflags=["-lcusparse"])
