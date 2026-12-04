@@ -130,3 +130,24 @@ def test_arxiv_cache_fast_and_identical():
     assert data.graph_digest(g1) == data.graph_digest(g2)
     assert g2.stats == g1.stats
     assert dt < 2.0, f"cached load took {dt:.2f}s"
+
+
+@pytest.mark.slow
+def test_load_reddit():
+    from gnnspmm.data import load_dataset
+
+    g = load_dataset("reddit")
+    assert g.n == 232_965 and g.nnz == 114_615_892  # = PyG Reddit edge_index
+    assert {k: len(v) for k, v in g.split.items()} == {
+        "train": 153_431,
+        "valid": 23_831,
+        "test": 55_703,
+    }
+    assert g.x.shape == (g.n, 602) and g.x.dtype == np.float32
+    assert g.y.max() == 40
+    s = g.stats  # ADR-005 findings
+    assert s["symmetric_input"] and s["self_loops"] == 0 and s["duplicates"] == 0
+    assert s["nonunit_weights"] == 0
+    rows = np.repeat(np.arange(g.n, dtype=np.int32), g.degrees())
+    same = rows[1:] == rows[:-1]
+    assert np.all(g.col[1:][same] > g.col[:-1][same])

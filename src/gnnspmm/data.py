@@ -166,6 +166,72 @@ def load_arxiv(root: str | os.PathLike | None = None) -> Graph:
     )
 
 
+REDDIT_URLS = (
+    "https://data.dgl.ai/dataset/reddit.zip",  # = torch_geometric Reddit.url
+    # Same file, origin bucket behind data.dgl.ai (used when the CDN refuses TLS).
+    "https://dgl-data.s3.amazonaws.com/dataset/reddit.zip",
+)
+
+
+def _ensure_reddit_download(d: Path) -> None:
+    if (d / "reddit_graph.npz").exists() and (d / "reddit_data.npz").exists():
+        return
+    import zipfile
+
+    from torch_geometric.data import download_url
+
+    d.mkdir(parents=True, exist_ok=True)
+    last = None
+    for url in REDDIT_URLS:
+        try:
+            p = download_url(url, str(d))
+            break
+        except Exception as e:  # noqa: BLE001 - try the next mirror
+            last = e
+    else:
+        raise RuntimeError(f"could not download Reddit from {REDDIT_URLS}") from last
+    with zipfile.ZipFile(p) as z:
+        z.extractall(d)
+    os.remove(p)
+
+
+def load_reddit(root: str | os.PathLike | None = None) -> Graph:
+    """Reddit (GraphSAGE / PyG), from PyG's raw files, canonicalized.
+
+    Reads the same raw ``reddit_graph.npz`` / ``reddit_data.npz`` as
+    ``torch_geometric.datasets.Reddit`` but skips its int64 ``edge_index`` +
+    ``coalesce`` step (several GB of RAM). Edges are canonicalized first and
+    freed before the 561 MB feature matrix is loaded, to keep the peak low.
+    Split: ``node_types`` 1/2/3 = train/valid/test (as PyG's masks).
+    """
+    import scipy.sparse as sp
+
+    root = Path(root) if root is not None else data_root() / "raw"
+    d = root / "reddit" / "raw"
+    _ensure_reddit_download(d)
+
+    adj = sp.load_npz(d / "reddit_graph.npz").tocoo()
+    n = int(adj.shape[0])
+    assert adj.shape == (n, n)
+    nonunit = int(np.count_nonzero(adj.data != 1))
+    row, colx = adj.row, adj.col
+    del adj
+    rowptr, col, stats = canonicalize_edges(row, colx, n)
+    del row, colx
+    stats["nonunit_weights"] = nonunit
+
+    with np.load(d / "reddit_data.npz", allow_pickle=False) as z:
+        x = np.ascontiguousarray(z["feature"], dtype=np.float32)
+        y = np.asarray(z["label"], dtype=np.int64).reshape(-1)
+        types = np.asarray(z["node_types"]).reshape(-1)
+    split = {
+        k: np.flatnonzero(types == t).astype(np.int64)
+        for k, t in (("train", 1), ("valid", 2), ("test", 3))
+    }
+    assert x.shape[0] == n and y.shape[0] == n
+    return Graph(name="reddit", n=n, rowptr=rowptr, col=col, x=x, y=y, split=split, stats=stats)
+
+
 # ---------------------------------------------------------------------------
 # On-disk cache of processed graphs (task 1.2)
 # ---------------------------------------------------------------------------
@@ -173,7 +239,7 @@ def load_arxiv(root: str | os.PathLike | None = None) -> Graph:
 # Bump when canonicalize_edges or a loader changes what it produces.
 CACHE_VERSION = 1
 
-_LOADERS = {"arxiv": load_arxiv}
+_LOADERS = {"arxiv": load_arxiv, "reddit": load_reddit}
 
 
 def cache_path(name: str) -> Path:
