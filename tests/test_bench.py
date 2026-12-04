@@ -103,3 +103,16 @@ def test_write_csv_uses_given_metadata(tmp_path):
                           meta={"git_commit": "start123", "gpu": "G"})
     df = pd.read_csv(p)
     assert df.git_commit[0] == "start123" and df.gpu[0] == "G"
+
+
+@cuda
+@pytest.mark.slow
+def test_bench_ablation_arxiv_smoke(tmp_path):
+    import bench_ablation_csr
+
+    path = bench_ablation_csr.main(["--dataset", "arxiv", "--feat", "32", "--warmup", "1",
+                                    "--reps", "2", "--min-warmup-ms", "0", "--out-dir", str(tmp_path)])
+    df = pd.read_csv(path)
+    ours = df[df.method == "csr32_binary"]
+    assert len(ours) == 9 and set(ours.group) == {8, 16, 32} and set(ours.unroll) == {1, 4, 8}
+    assert "gbs_gather" in df.columns

@@ -76,30 +76,38 @@ class DeviceCSR:
 
 
 def spmm_csr_binary(A: DeviceCSR, X: torch.Tensor, row_scale: torch.Tensor | None = None,
-                    force_scalar: bool = False) -> torch.Tensor:
-    """Y = diag(row_scale) · pattern(A) · X (no edge values)."""
-    return ext.spmm_csr().spmm_csr_binary(A.rowptr, A.col, X, row_scale, force_scalar)
+                    force_scalar: bool = False, group: int = 0, unroll: int = 8) -> torch.Tensor:
+    """Y = diag(row_scale) · pattern(A) · X (no edge values).
+
+    ``group``: lanes per row (0 = auto = 32; 8/16 for the ablation, ADR-017).
+    ``unroll``: neighbors with loads in flight per step (8 default; 1/4 for the ablation).
+    """
+    return ext.spmm_csr().spmm_csr_binary(A.rowptr, A.col, X, row_scale, force_scalar,
+                                          group, unroll)
 
 
-def gcn_aggregate_csr(A: DeviceCSR, X: torch.Tensor, force_scalar: bool = False) -> torch.Tensor:
+def gcn_aggregate_csr(A: DeviceCSR, X: torch.Tensor, force_scalar: bool = False,
+                      group: int = 0, unroll: int = 8) -> torch.Tensor:
     """Â X with Â = D^-1/2 (A+I) D^-1/2, using only the pattern of A+I (variant P)."""
     if A.dinv is None:
         raise ValueError("DeviceCSR without dinv: build it with self_loops=True")
     Xs = X * A.dinv.unsqueeze(1)
-    return spmm_csr_binary(A, Xs, A.dinv, force_scalar)
+    return spmm_csr_binary(A, Xs, A.dinv, force_scalar, group, unroll)
 
 
-def spmm_csr_values(A: DeviceCSR, X: torch.Tensor, force_scalar: bool = False) -> torch.Tensor:
+def spmm_csr_values(A: DeviceCSR, X: torch.Tensor, force_scalar: bool = False,
+                    group: int = 0, unroll: int = 8) -> torch.Tensor:
     """Y = A · X with A's explicit float32 values (``A.values``)."""
     if A.values is None:
         raise ValueError("DeviceCSR without values: build it with values=True")
-    return ext.spmm_csr().spmm_csr_values(A.rowptr, A.col, A.values, X, force_scalar)
+    return ext.spmm_csr().spmm_csr_values(A.rowptr, A.col, A.values, X, force_scalar,
+                                          group, unroll)
 
 
-def gcn_aggregate_csr_values(A: DeviceCSR, X: torch.Tensor,
-                             force_scalar: bool = False) -> torch.Tensor:
+def gcn_aggregate_csr_values(A: DeviceCSR, X: torch.Tensor, force_scalar: bool = False,
+                             group: int = 0, unroll: int = 8) -> torch.Tensor:
     """Â X with Â's values stored per edge (task 2.2)."""
-    return spmm_csr_values(A, X, force_scalar)
+    return spmm_csr_values(A, X, force_scalar, group, unroll)
 
 
 CUSPARSE_ALGS = {"default": 0, "csr_alg1": 1, "csr_alg2": 2, "csr_alg3": 3}

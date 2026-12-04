@@ -216,3 +216,61 @@ def test_values_arxiv(F):
     X = _x(g.n, F)
     torch.testing.assert_close(gcn_aggregate_csr_values(A, X), ref_spmm(adj_hat_csr(g), X),
                                rtol=1e-4, atol=1e-5)
+
+
+
+# ---------------------------------------------------------------- task 2.8: G lanes per row + ILP
+@pytest.mark.parametrize("unroll", [1, 4, 8])
+@pytest.mark.parametrize("group", [8, 16, 32])
+@pytest.mark.parametrize("force_scalar", [False, True])
+@pytest.mark.parametrize("F", [1, 5, 32, 33, 64, 100, 128, 260])
+def test_groups_and_unroll_vs_ref(F, force_scalar, group, unroll):
+    """Rows of very different lengths share a warp (power-law): the warp-uniform loop
+    must predicate shorter rows correctly; plus remainders of every size vs U."""
+    import graphs
+
+    g = graphs.power_law(n=1500, avg_deg=12, seed=F)
+    A = DeviceCSR.from_graph(g, values=True)
+    X = _x(g.n, F, seed=group + unroll)
+    Yref = ref_spmm(adj_hat_csr(g), X)
+    Y = gcn_aggregate_csr(A, X, force_scalar=force_scalar, group=group, unroll=unroll)
+    torch.testing.assert_close(Y, Yref, rtol=1e-5, atol=1e-6)
+    Yv = gcn_aggregate_csr_values(A, X, force_scalar=force_scalar, group=group, unroll=unroll)
+    torch.testing.assert_close(Yv, Yref, rtol=1e-5, atol=1e-6)
+
+
+@pytest.mark.parametrize("group", [8, 16, 32])
+@pytest.mark.parametrize("n", [1, 2, 3, 5, 7, 9, 33])
+def test_groups_partial_last_warp_and_empty_rows(group, n):
+    """n not a multiple of rows-per-warp (partial last warp) and empty rows (pattern of A)."""
+    rng = np.random.default_rng(n)
+    from gnnspmm.data import canonicalize_edges
+
+    m = max(1, n // 2)
+    rowptr, col, _ = canonicalize_edges(rng.integers(0, n, m), rng.integers(0, n, m), n)
+    A = DeviceCSR.from_arrays(rowptr, col)
+    X = _x(n, 12)
+    expected = _pattern_dense(rowptr, col, n) @ X.double().cpu().numpy()
+    for U in (1, 4, 8):
+        Y = spmm_csr_binary(A, X, group=group, unroll=U)
+        np.testing.assert_allclose(Y.cpu().numpy(), expected, rtol=1e-5, atol=1e-5)
+
+
+@pytest.mark.parametrize("group", [8, 16, 32])
+def test_groups_hub(hub_graph, group):
+    """10⁵-neighbor row next to degree-1 rows in the same warp."""
+    A = DeviceCSR.from_graph(hub_graph)
+    X = _x(A.n, 16)
+    torch.testing.assert_close(gcn_aggregate_csr(A, X, group=group),
+                               gcn_aggregate_csr(A, X, group=32, unroll=1), rtol=1e-4, atol=1e-5)
+
+
+def test_group_and_unroll_validation():
+    import graphs
+
+    A = DeviceCSR.from_graph(graphs.path())
+    X = _x(A.n, 8)
+    with pytest.raises(RuntimeError, match="group"):
+        spmm_csr_binary(A, X, group=12)
+    with pytest.raises(RuntimeError, match="unroll"):
+        spmm_csr_binary(A, X, unroll=3)
