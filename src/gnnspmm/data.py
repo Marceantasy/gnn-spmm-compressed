@@ -164,3 +164,77 @@ def load_arxiv(root: str | os.PathLike | None = None) -> Graph:
         split=split,
         stats=stats,
     )
+
+
+# ---------------------------------------------------------------------------
+# On-disk cache of processed graphs (task 1.2)
+# ---------------------------------------------------------------------------
+
+# Bump when canonicalize_edges or a loader changes what it produces.
+CACHE_VERSION = 1
+
+_LOADERS = {"arxiv": load_arxiv}
+
+
+def cache_path(name: str) -> Path:
+    return data_root() / "processed" / f"{name}_v{CACHE_VERSION}.npz"
+
+
+def save_graph(g: Graph, path: Path) -> None:
+    import json
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    arrays = {
+        "rowptr": g.rowptr,
+        "col": g.col,
+        "x": g.x,
+        "y": g.y,
+        "meta": np.array(json.dumps({"name": g.name, "n": g.n, "stats": g.stats})),
+    }
+    arrays.update({f"split_{k}": v for k, v in g.split.items()})
+    tmp = path.with_name(path.name + ".tmp.npz")
+    np.savez(tmp, **arrays)  # uncompressed: loading speed matters more than disk
+    os.replace(tmp, path)
+
+
+def read_graph(path: Path) -> Graph:
+    import json
+
+    with np.load(path, allow_pickle=False) as z:
+        meta = json.loads(str(z["meta"]))
+        split = {k[len("split_"):]: z[k] for k in z.files if k.startswith("split_")}
+        return Graph(
+            name=meta["name"],
+            n=int(meta["n"]),
+            rowptr=z["rowptr"],
+            col=z["col"],
+            x=z["x"],
+            y=z["y"],
+            split=split,
+            stats=meta["stats"],
+        )
+
+
+def load_dataset(name: str, cache: bool = True, rebuild: bool = False) -> Graph:
+    """Load a canonical graph by name, using the ``processed/`` cache."""
+    if name not in _LOADERS:
+        raise KeyError(f"unknown dataset {name!r}; options: {sorted(_LOADERS)}")
+    p = cache_path(name)
+    if cache and p.exists() and not rebuild:
+        return read_graph(p)
+    g = _LOADERS[name]()
+    if cache:
+        save_graph(g, p)
+    return g
+
+
+def graph_digest(g: Graph) -> str:
+    """SHA-256 over all arrays (used to check that caching is lossless)."""
+    import hashlib
+
+    h = hashlib.sha256()
+    arrs = [g.rowptr, g.col, g.x, g.y] + [g.split[k] for k in sorted(g.split)]
+    for a in arrs:
+        h.update(str((a.dtype.str, a.shape)).encode())
+        h.update(np.ascontiguousarray(a).tobytes())
+    return h.hexdigest()

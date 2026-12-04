@@ -93,3 +93,40 @@ def test_load_arxiv():
     assert g.stats["edges_in"] == 1_166_243
     assert not g.stats["symmetric_input"]
     assert g.nnz == 2_315_598  # = PyG ToUndirected on ogbn-arxiv
+
+
+def test_cache_roundtrip(tmp_path, monkeypatch):
+    from gnnspmm import data
+
+    monkeypatch.setenv("GNNSPMM_DATA", str(tmp_path))
+    rng = np.random.default_rng(1)
+    n = 50
+    rowptr, col, st = canonicalize_edges(rng.integers(0, n, 200), rng.integers(0, n, 200), n)
+    g = data.Graph(
+        name="toy", n=n, rowptr=rowptr, col=col,
+        x=rng.standard_normal((n, 7)).astype(np.float32),
+        y=rng.integers(0, 3, n),
+        split={"train": np.arange(30), "valid": np.arange(30, 40), "test": np.arange(40, 50)},
+        stats=st,
+    )
+    p = data.cache_path("toy")
+    data.save_graph(g, p)
+    g2 = data.read_graph(p)
+    assert data.graph_digest(g) == data.graph_digest(g2)
+    assert g2.stats == st and g2.name == "toy" and g2.n == n
+    assert g2.col.dtype == np.int32 and g2.rowptr.dtype == np.int64
+
+
+@pytest.mark.slow
+def test_arxiv_cache_fast_and_identical():
+    import time
+
+    from gnnspmm import data
+
+    g1 = data.load_dataset("arxiv", rebuild=True)
+    t = time.perf_counter()
+    g2 = data.load_dataset("arxiv")
+    dt = time.perf_counter() - t
+    assert data.graph_digest(g1) == data.graph_digest(g2)
+    assert g2.stats == g1.stats
+    assert dt < 2.0, f"cached load took {dt:.2f}s"
