@@ -238,3 +238,22 @@ Los baselines (cuSPARSE, `torch.sparse`) reciben valores explícitos. Además se
 
 **Alternativas.** (a) `torch.sparse.mm` como único baseline: por dentro también usa cuSPARSE, pero sin control del algoritmo (se mide aparte igual). (b) Un "plan" que guarde descriptores y workspace entre llamadas: más justo si el overhead de host resulta visible en arxiv; se revisa con los números de la 2.4.
 
+---
+
+## ADR-015 — Implementación del harness y primeras observaciones (tarea 2.4)
+**Fecha:** 2026-12-04 · **Estado:** Aceptada
+
+**Decisión.**
+- `bench/harness.py::time_cuda`: **un par de CUDA events por repetición** (no uno global), así salen mediana, p10, p90, media y mínimo. El flush de L2 (`fill_` sobre un buffer de 2× L2 = 3 MB) se encola **antes** del evento de inicio, así que no se mide.
+- `write_csv`: `results/<exp>_<dataset>_<YYYYMMDD-HHMM>.csv` con `env_metadata()` repetido en cada fila y `timestamp`. Si ya existe un archivo con ese nombre (dos corridas en el mismo minuto), agrega los segundos en lugar de sobrescribir.
+- `bench/bench_spmm.py`: antes de medir, **verifica** cada método contra `torch.sparse.mm` (tolerancias de ADR-009) y guarda `max_abs_err_vs_torch`. Todos los métodos usan el mismo Â residente en GPU; `torch_sparse` comparte los arrays de `DeviceCSR` (`rowptr32`, `col`, `values`) y no duplica memoria.
+- Se reportan dos variantes de nuestro kernel binario: `csr32_binary` (X ya pre-escalado; en una GCN el escalado se fusiona con la operación previa) y `csr32_binary_prescale` (incluye la pasada `X ⊙ dinv`).
+- Se commitea el código **antes** de correr, para que `git_commit` no quede `-dirty`.
+
+**Observaciones de la primera corrida** (`results/spmm_arxiv_20261204-1827.csv`, sin flush de L2):
+- cuSPARSE: `default` y `csr_alg2` son idénticos (el default elige ALG2 con X row-major). `csr_alg1` es 3–3.4× más lento (está pensado para column-major). `torch.sparse.mm` queda ~6 % detrás de cuSPARSE ALG2.
+- Nuestro `csr32_binary` está 2.0× detrás de cuSPARSE con F = 32, 1.39× con F = 64, 1.12× con F = 128 y 1.16× con F = 256. Confirma la limitación de lanes ociosos de ADR-013 → tarea 2.8.
+- `csr32_values` ≈ `csr32_binary` (+0.5–1 %): en arxiv los 4 B/arista de valores son despreciables frente al gather de filas de X.
+- El pre-escalado cuesta +7–10 %.
+- **El modelo de "bytes mínimos" de ADR-009 subestima el tráfico real:** X (≥ 21 MB) no cabe en L2, así que cada arista vuelve a traer su fila desde DRAM. La 2.5 reporta también el modelo gather (ver ROADMAP).
+
