@@ -145,7 +145,7 @@ Los baselines (cuSPARSE, `torch.sparse`) reciben valores explícitos. Además se
 ---
 
 ## ADR-008 — Gap encoding por bloques (Parte B)
-**Fecha:** 2026-12-04 · **Estado:** Propuesta (se cierra en la Fase 5)
+**Fecha:** 2026-12-04 · **Estado:** Pospuesta por ADR-018 (el borrador queda como referencia para "Ideas futuras")
 
 **Borrador.** Por fila, sobre las columnas ordenadas, bloques de 32 vecinos:
 - El primer valor del bloque es un gap respecto del último valor del bloque anterior. En el primer bloque de la fila es el valor absoluto, o el gap desde `i` con zigzag (a decidir midiendo bits/arista).
@@ -309,4 +309,17 @@ Los baselines (cuSPARSE, `torch.sparse`) reciben valores explícitos. Además se
 **Resultado oficial** (`spmm_arxiv_20261204-1942.csv`, `spmm_reddit_20261204-1956.csv`, commit `4b79f65`), csr32_binary relativo al mejor cuSPARSE: arxiv **1.05 / 0.96 / 0.90 / 0.94**, Reddit **0.95 / 0.98 / 0.99 / 1.00**. Cumple el criterio de ≤ 1.1×. Ahora el pre-escalado de X pesa más en proporción (arxiv 1.19× con F = 32), porque la pasada extra no se aceleró; en la GCN se fusiona.
 
 **Alternativas no exploradas:** U = 16 (más registros y menos ocupación), tiles de filas en shared memory y merge-path para desbalance extremo. Quedan en "Ideas futuras" si la Fase 3 lo necesita.
+
+---
+
+## ADR-018 — Fase 5 reducida: sin gap encoding, con el experimento de localidad vs. compresión
+**Fecha:** 2026-12-04 · **Estado:** Aceptada (decisión del usuario)
+
+**Contexto.** Quedaban ~8–12 h de trabajo y la Fase 5 completa era la más larga (~3–4 h): un codificador y un kernel de decodificación nuevos (prefix sum intra-warp), su integración en la GCN y una tabla 4 × 3 en Reddit. Por otro lado, la 2.7 mostró que en Reddit el tráfico lo domina el gather de X (con F = 32, los índices son ~3 % y el bit-packing ahorra como mucho ~1.4 %). Los reordenamientos atacan justamente ese tráfico dominante, a través del reuso de X en L2.
+
+**Decisión.** Se quitan del plan el codificador gap (ex-5.2), su kernel (ex-5.3) y la integración en la GCN (ex-5.6); pasan a "Ideas futuras" con el diseño de ADR-008. Se mantienen: 5.1 reordenamientos (con test de equivarianza), 5.2 métrica de localidad independiente del kernel y 5.3 tabla **4 órdenes × 2 formatos** (CSR32 y bit-packed) en arxiv y Reddit, incluyendo un F chico (8 o 16) para que el efecto de la compresión sea visible.
+
+**Alternativas.** (a) Fase 5 completa: la pregunta más rica (compresión adaptativa), pero ~2–3 h más. (b) Quitarla entera: el proyecto quedaría en A + D, sin separar localidad de compresión, y la conclusión probable sería solo "comprimir índices casi no mueve la aguja".
+
+**Consecuencias.** La Fase 5 pasa a ~1–1.5 h. El proyecto queda en A + B reducida + D. El color reservado para `gap` en `plot_results.py` (ADR-016) no se usa, pero se deja para no mover los demás. La conclusión sobre compresión adaptativa queda como trabajo futuro, explícito en el README (6.4).
 

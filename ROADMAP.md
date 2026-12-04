@@ -47,19 +47,18 @@ Marca `- [x]` al completar y anota la fecha y la sesión. Las decisiones van en 
 ## Fase 4 — D: extensión de PyTorch + autograd + GCN
 
 - [ ] 4.1 `torch.autograd.Function` `CompressedSpMM` (forward = kernel; backward = mismo kernel porque Âᵀ = Â). **Hecho:** `torch.autograd.gradcheck` en float64 sobre un grafo de juguete (requiere instanciación double del kernel o comparación del grad contra la referencia en float32).
-- [ ] 4.2 Clase `GCN` de 2 capas (orden XW→ÂXW, dropout, ReLU) con backend seleccionable: `torch_sparse` | `csr32` | `bitpacked` (| `gap` en Fase 5). **Hecho:** un forward con cada backend da las mismas logits (tol 1e-4).
+- [ ] 4.2 Clase `GCN` de 2 capas (orden XW→ÂXW, dropout, ReLU) con backend seleccionable: `torch_sparse` | `csr32` | `bitpacked`. **Hecho:** un forward con cada backend da las mismas logits (tol 1e-4).
 - [ ] 4.3 `scripts/train_gcn.py` para arxiv (splits OGB, semilla fija, 3 semillas). **Hecho:** accuracy de test de cada backend dentro de ±0.5 pp de la referencia (`torch.sparse` y PyG `GCNConv` con `adj_t`), ~71 % esperado.
 - [ ] 4.4 Entrenar en Reddit full-batch. **Hecho:** accuracy de test registrada (~93–95 % esperado), tiempo por epoch, `max_memory_allocated`; cabe en 6 GB (ver ADR-004).
 - [ ] 4.5 (Opcional) `setup.py` / build AOT. **Hecho:** `pip install -e .` compila las extensiones.
 
-## Fase 5 — B: reordenamientos + gap encoding por bloques
+## Fase 5 — B (reducida): reordenamientos y localidad vs. compresión
 
-- [ ] 5.1 Reordenamientos `original | degree | bfs | rcm` (`scipy.sparse.csgraph.reverse_cuthill_mckee`) como permutaciones aplicadas a A, X, y, splits. **Hecho:** test de que la GCN/SpMM es equivariante a la permutación (resultado permutado == resultado del grafo permutado).
-- [ ] 5.2 Codificador en CPU de gaps por bloques de 32 (ADR-008): primer elemento absoluto (o gap desde 0), ancho fijo por bloque, metadatos por bloque. **Hecho:** round-trip exacto + reporte de bits/arista por reordenamiento.
-- [ ] 5.3 Kernel de decodificación con prefix sum intra-warp (`__shfl_up_sync`) + kernel SpMM. **Hecho:** igualdad exacta del decode y tests SpMM vs. referencia.
-- [ ] 5.4 Diseño experimental para separar efectos: para cada reordenamiento medir (a) CSR32 (solo localidad), (b) bit-packed (localidad + compresión fija), (c) gap (localidad + compresión adaptativa). **Hecho:** tabla 4×3 de tiempos + bytes/arista; el efecto de la localidad = Δ en CSR32 entre órdenes, el de la compresión = Δ entre formatos con orden fijo.
-- [ ] 5.5 Métrica de localidad independiente del kernel (p. ej., hit rate L2 de Nsight o distancia media |i−j|, ancho de banda de la matriz). **Hecho:** columna en el CSV.
-- [ ] 5.6 Integrar `gap` como backend de la GCN. **Hecho:** accuracy dentro de ±0.5 pp en arxiv y Reddit.
+*Reducida en la sesión 2 a pedido del usuario (ADR-018): el gap encoding por bloques pasó a "Ideas futuras". Se mantiene el experimento que separa el efecto de la localidad del de la compresión, con dos formatos en lugar de tres.*
+
+- [ ] 5.1 Reordenamientos `original | degree | bfs | rcm` (`scipy.sparse.csgraph.reverse_cuthill_mckee`) como permutaciones aplicadas a A, X, y, splits. **Hecho:** test de que la SpMM y la GCN son equivariantes a la permutación (resultado permutado == resultado del grafo permutado).
+- [ ] 5.2 Métrica de localidad independiente del kernel: distancia media |i−j| por arista, ancho de banda de la matriz y, opcionalmente, reuso de X estimado con una ventana del tamaño de L2. **Hecho:** columnas en el CSV del experimento, calculadas en CPU.
+- [ ] 5.3 Experimento 4 órdenes × 2 formatos: (a) CSR32 (solo localidad) y (b) bit-packed (localidad + compresión fija), en arxiv y Reddit, con F ∈ {8 o 16, 32, 64, 128}. **Hecho:** CSV + tabla en SESSION_LOG + gráfico. El efecto de la localidad = Δ en CSR32 entre órdenes; el de la compresión = Δ entre formatos con orden fijo.
 
 ## Fase 6 — Análisis, Nsight Compute y README
 
@@ -72,6 +71,7 @@ Marca `- [x]` al completar y anota la fecha y la sesión. Las decisiones van en 
 
 ## Ideas futuras
 
+- **Gap encoding por bloques de 32 (estilo PForDelta) con prefix sum intra-warp** (antes tareas 5.2, 5.3 y 5.6; diseño en ADR-008). Ver ADR-018: se pospuso para acortar el proyecto. Con un reordenamiento que agrupe vecinos (RCM/BFS), los gaps se achican y la compresión adaptativa debería superar a los 18 bits fijos.
 - Elias-Fano por fila (acceso aleatorio + compresión cercana al óptimo para listas ordenadas).
 - Features en INT8/FP16 con escalado por fila (reduce el tráfico de X, que domina cuando F es grande).
 - Grafos más grandes que la VRAM: ogbn-products (2.4M nodos), ogbn-papers100M con streaming por particiones; ahí la compresión decide si cabe o no.
