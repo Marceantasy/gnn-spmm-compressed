@@ -11,3 +11,5 @@ data/
 # Nsight Compute reports are large; keep summaries in results/ instead
 *.ncu-rep
 *.nsys-rep
+# marker written by scripts/sync_to_onedrive.sh in the OneDrive mirror
+.sync_stamp
