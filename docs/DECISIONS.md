@@ -223,3 +223,18 @@ Los baselines (cuSPARSE, `torch.sparse`) reciben valores explícitos. Además se
 
 **Limitaciones conocidas (a medir en 2.4–2.7):** con F < 128 en la ruta float4 quedan lanes ociosos (con F = 32 trabajan 8 de 32). Para F > 128, `col` se relee una vez por tile. Las alternativas son varias filas por warp con F chico y mantener más tiles en registros; se decide con números.
 
+---
+
+## ADR-014 — Cómo se llama a cuSPARSE (baseline, tarea 2.3)
+**Fecha:** 2026-12-04 · **Estado:** Aceptada
+
+**Decisión.**
+- API genérica `cusparseSpMM` con CSR (`CUSPARSE_INDEX_32I` en offsets **y** columnas) y X/Y **row-major** (`CUSPARSE_ORDER_ROW`, ld = F), el mismo layout que nuestros kernels. `alpha = 1`, `beta = 0`, valores explícitos de Â en float32.
+- cuSPARSE exige el mismo tipo en offsets y columnas, así que `DeviceCSR.rowptr32` guarda una copia int32 de `rowptr`, creada **una vez** (perezosa) y no en cada llamada. Así no se penaliza a cuSPARSE en los tiempos. Su costo es (n+1)·4 B.
+- Handle de torch (`at::cuda::getCurrentCUDASparseHandle()`, ya atado al stream actual). Se linkea con `-lcusparse` desde el shim de CUDA_HOME (`libcusparse.so.12` del wheel `nvidia/cu13`).
+- Por llamada: descriptores, `bufferSize`, workspace del caching allocator de torch y `SpMM`. **Sin** `cusparseSpMM_preprocess`. Es overhead de host del orden de µs, que no entra en los tiempos medidos con CUDA events salvo que serialice.
+- Algoritmos: `alg` 0 = `CUSPARSE_SPMM_ALG_DEFAULT`, 1–3 = `CUSPARSE_SPMM_CSR_ALG1..3`. Los cuatro se testean y se reportan en el benchmark; el baseline citado es **el mejor de los cuatro** por configuración.
+- Caso nnz = 0: se devuelve `zeros` sin llamar a cuSPARSE.
+
+**Alternativas.** (a) `torch.sparse.mm` como único baseline: por dentro también usa cuSPARSE, pero sin control del algoritmo (se mide aparte igual). (b) Un "plan" que guarde descriptores y workspace entre llamadas: más justo si el overhead de host resulta visible en arxiv; se revisa con los números de la 2.4.
+
