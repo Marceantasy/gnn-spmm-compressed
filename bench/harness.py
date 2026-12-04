@@ -105,6 +105,22 @@ def time_cuda(fn: Callable[[], object], warmup: int = 10, reps: int = 50,
     )
 
 
+def warn_if_noisy(df, threshold: float = 0.10) -> list[str]:
+    """Return (and print) rows whose p10–p90 spread exceeds ``threshold`` of the median.
+
+    Short kernels (~0.1 ms) right after heavy runs showed 5× spreads (task 3.4);
+    a noisy CSV should be re-run, not reported.
+    """
+    import sys
+
+    spread = (df["p90_ms"] - df["p10_ms"]) / df["median_ms"]
+    bad = [f"{r.method} F={getattr(r, 'F', '-')}: spread {sp:.0%}"
+           for r, sp in zip(df.itertuples(), spread) if sp > threshold]
+    for b in bad:
+        print(f"WARNING noisy timing: {b}", file=sys.stderr)
+    return bad
+
+
 def results_path(experiment: str, dataset: str, out_dir: Path | None = None,
                  when: _dt.datetime | None = None) -> Path:
     when = when or _dt.datetime.now()

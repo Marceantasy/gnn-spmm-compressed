@@ -116,3 +116,9 @@ def test_bench_ablation_arxiv_smoke(tmp_path):
     ours = df[df.method == "csr32_binary"]
     assert len(ours) == 9 and set(ours.group) == {8, 16, 32} and set(ours.unroll) == {1, 4, 8}
     assert "gbs_gather" in df.columns
+
+
+def test_warn_if_noisy():
+    df = pd.DataFrame({"method": ["a", "b"], "F": [8, 8], "median_ms": [1.0, 1.0],
+                       "p10_ms": [0.99, 0.5], "p90_ms": [1.01, 2.0]})
+    assert harness.warn_if_noisy(df) == ["b F=8: spread 150%"]

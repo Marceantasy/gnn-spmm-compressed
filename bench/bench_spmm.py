@@ -28,7 +28,7 @@ from pathlib import Path
 import torch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from harness import time_cuda, write_csv  # noqa: E402
+from harness import time_cuda, warn_if_noisy, write_csv  # noqa: E402
 from metrics import add_metrics  # noqa: E402
 
 from gnnspmm.data import load_dataset  # noqa: E402
@@ -130,6 +130,9 @@ def main(argv=None):
         torch.cuda.empty_cache()
     path = write_csv(rows, "spmm", args.dataset, args.out_dir, transform=add_metrics, meta=meta)
     print(f"wrote {path}")
+    import pandas as pd
+
+    warn_if_noisy(pd.read_csv(path))
     _print_summary(path)
     return path
 
