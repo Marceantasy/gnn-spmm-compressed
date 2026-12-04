@@ -6,7 +6,7 @@ Contexto → Decisión → Alternativas → Consecuencias. No borrar entradas: s
 ---
 
 ## ADR-001 — Ubicación del repo y de los artefactos pesados
-**Fecha:** 2026-12-04 · **Estado:** Aceptada
+**Fecha:** 2026-12-04 · **Estado:** Reemplazada por ADR-011 (la ubicación del repo; lo demás sigue vigente)
 
 **Contexto.** El directorio de trabajo está en `C:\Users\<usuario>\OneDrive\Desktop\proyectos` (montado en WSL2 como `/mnt/c/...`). El acceso de WSL a `/mnt/c` pasa por 9P (es lento con miles de archivos), y OneDrive sincroniza todo lo que hay dentro, incluidos los GB de torch y de los datasets.
 
@@ -156,3 +156,19 @@ Los baselines (cuSPARSE, `torch.sparse`) reciben valores explícitos. Además se
 - `rowptr`: int64 (n + 1 entradas, costo despreciable). `col`: int32 (n < 2³¹). Features: float32 row-major contiguo `[n, F]`.
 - Los kernels reciben punteros crudos y dimensiones; las validaciones (`TORCH_CHECK`) van en el wrapper C++.
 - Se lanza siempre en `c10::cuda::getCurrentCUDAStream()`, seguido de `C10_CUDA_KERNEL_LAUNCH_CHECK()`.
+
+---
+
+## ADR-011 — Repo de trabajo en `~/`, espejo en OneDrive al cierre de cada sesión
+**Fecha:** 2026-12-04 · **Estado:** Aceptada (pedido del usuario)
+
+**Contexto.** Trabajar sobre `/mnt/c` (9P + OneDrive) hace lentos git, los imports y la compilación JIT, y OneDrive puede bloquear archivos de `.git`. Aun así, el usuario quiere tener el proyecto en su carpeta de OneDrive.
+
+**Decisión.**
+- **Repo de trabajo (fuente de verdad):** `~/proyectos/gnn-spmm-compressed` (ext4). Todo se edita, compila, testea y commitea ahí.
+- **Espejo:** `/mnt/c/Users/<usuario>/OneDrive/Desktop/proyectos/gnn-spmm-compressed`, que se actualiza **al final de cada sesión** con `bash scripts/sync_to_onedrive.sh`. Es un `rsync -a --delete` que incluye `.git`.
+- Protecciones del script: (1) se niega a correr si hay cambios sin commit, para que el espejo siempre corresponda a un commit; (2) aborta si en el espejo hay archivos modificados después del último sync (`.sync_stamp`), para no pisar ediciones hechas en OneDrive; (3) al final verifica que el `HEAD` de ambos coincida.
+
+**Alternativas.** (a) Seguir en OneDrive: lento y con riesgo para `.git`. (b) Un remoto git bare en OneDrive con `git push`: más "git-correcto", pero el usuario pidió tener la carpeta con todo. (c) Symlink: OneDrive no sigue symlinks de WSL.
+
+**Consecuencias.** **El espejo es de solo lectura en la práctica**: no editar ahí, porque se sobrescribe (salvo que la protección 2 lo detecte). Los artefactos pesados siguen fuera de ambos (ADR-001). Para restaurar en otra máquina basta con copiar la carpeta de OneDrive a `~/proyectos/`.

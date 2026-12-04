@@ -13,6 +13,7 @@ Marca `- [x]` al completar y anota la fecha y la sesión. Las decisiones van en 
 - [x] 0.4 Archivos de memoria: AGENTS.md, CLAUDE.md, ROADMAP.md, docs/DECISIONS.md, docs/SESSION_LOG.md.
 - [x] 0.5 Extensión trivial JIT (`csrc/trivial_kernel.cu`) + `tests/test_env.py`. **Hecho:** `pytest tests/test_env.py` pasa y `compiled_arch()==860`.
 - [x] 0.6 `git init` + primer commit.
+- [x] 0.7 Repo de trabajo movido a `~/proyectos/gnn-spmm-compressed` + `scripts/sync_to_onedrive.sh` hacia el espejo de OneDrive (ADR-011). **Hecho:** el sync imprime HEAD igual en ambos.
 
 ## Fase 1 — Datos, simetrización, normalización, CSR y referencia
 
