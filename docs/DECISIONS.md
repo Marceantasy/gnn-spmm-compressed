@@ -160,10 +160,10 @@ Los baselines (cuSPARSE, `torch.sparse`) reciben valores explícitos. Además se
 **Fecha:** 2026-12-04 · **Estado:** Aceptada
 
 **Decisión.**
-- Tiempos con `torch.cuda.Event`: **warmup 10, mediana de 50** (configurables), semilla 0, misma entrada para todos los métodos y reporte de p10/p90 además de la mediana.
+- Tiempos con `torch.cuda.Event`: **warmup ≥ 10 iteraciones y ≥ 300 ms** (desde la sesión 2, ver ADR-015), **mediana de 50** (configurables), semilla 0, misma entrada para todos los métodos y reporte de p10/p90 además de la mediana.
 - Flush opcional de L2 (escribir un buffer de 2× L2 = 3 MB) entre repeticiones; se registra si se usó.
 - Cada CSV de `results/` incluye `gnnspmm.envinfo.env_metadata()`: GPU, CC, SMs, L2, BW pico, versiones de torch/CUDA y `git_commit` (marcado `-dirty` si hay cambios sin commit).
-- GB/s efectivo = bytes mínimos / tiempo, con bytes mínimos = `rowptr` + índices (formato) + valores (si los hay) + n·F·4 (X leído una vez) + n·F·4 (Y escrito). El % se calcula sobre **131.7 GB/s** (ver la sección Hardware de AGENTS.md).
+- GB/s efectivo = bytes mínimos / tiempo, con bytes mínimos = `rowptr` + índices (formato) + valores (si los hay) + n·F·4 (X leído una vez) + n·F·4 (Y escrito). El % se calcula sobre **131.7 GB/s** (ver la sección Hardware de AGENTS.md). **Ampliado en la sesión 2 (tarea 2.5):** también se reporta el modelo *gather* (nnz·F·4 por X), que es el régimen real cuando X ≫ L2. Ver la sección de Métricas en AGENTS.md y ADR-015.
 - Tolerancias frente a `torch.sparse.mm` en float32: grafos de juguete `rtol=1e-5, atol=1e-6`; datasets reales `rtol=1e-4, atol=1e-5` (el orden de suma difiere y los grados de Reddit llegan a miles). Decodificadores: igualdad exacta.
 
 ---
@@ -256,4 +256,9 @@ Los baselines (cuSPARSE, `torch.sparse`) reciben valores explícitos. Además se
 - `csr32_values` ≈ `csr32_binary` (+0.5–1 %): en arxiv los 4 B/arista de valores son despreciables frente al gather de filas de X.
 - El pre-escalado cuesta +7–10 %.
 - **El modelo de "bytes mínimos" de ADR-009 subestima el tráfico real:** X (≥ 21 MB) no cabe en L2, así que cada arista vuelve a traer su fila desde DRAM. La 2.5 reporta también el modelo gather (ver ROADMAP).
+
+**Agregado en la tarea 2.5 (sesión 2) — warmup por tiempo y modelos de tráfico:**
+- **Artefacto encontrado:** la primera config medida después de una pausa ociosa de la GPU (el `assert_close` previo, o un `sleep`) salía con mediana +25 % y dispersión p10–p90 del 21 %. La GPU de la laptop baja los relojes en reposo (P8, 210 MHz) y 10 iteraciones de warmup (~50 ms) no alcanzan. Un spin-up global de 1 s antes de toda la corrida **no** lo arregla, porque la pausa ocurre antes de cada config. Medido después de 2 s de reposo: con 50–100 ms de warmup la mediana va de 5.6 a 6.6 ms; con ≥ 200 ms, 5.25–5.30 ms.
+- **Decisión:** `time_cuda(..., min_warmup_ms=300)` corre `max(warmup, las iteraciones necesarias para llegar a 300 ms)`. El CSV registra `warmup` (iteraciones reales) y `warmup_ms`. Se borraron sin commitear dos CSV con el artefacto (18:31 y 18:32). En `spmm_arxiv_20261204-1827.csv` (commiteado) solo está afectado el p90 de `csr32_binary` con F = 32; la mediana coincide con la nueva corrida.
+- **Modelos de tráfico** (`bench/metrics.py`, fórmulas en AGENTS.md): *min* (X una vez) y *gather* (una fila de X por arista). En arxiv, cuSPARSE da 16–25 GB/s con *min* (no informativo) y 121–139 GB/s con *gather*, es decir **hasta 105 % del pico**: hay reuso real en L2, así que *gather* no es una cota superior estricta. Para comparar formatos se usa el **tiempo**; los GB/s son para interpretar.
 
