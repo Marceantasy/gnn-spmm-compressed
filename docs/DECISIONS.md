@@ -142,6 +142,9 @@ Los baselines (cuSPARSE, `torch.sparse`) reciben valores explícitos. Además se
 
 **Consecuencias.** La compresión es exacta en ⌈log₂ n⌉ bits. Los índices que cruzan el límite de palabra son el caso que más hay que testear.
 
+**Implementación en CPU (tarea 3.1, `src/gnnspmm/formats/bitpacked.py`).** Como 32 índices consecutivos ocupan exactamente `b` palabras, y dentro del bloque la palabra y el shift de la posición j son fijos, `pack_bits`/`unpack_bits` hacen 32 operaciones enteras vectorizadas sobre todos los bloques (sin `np.add.at` ni sumas en float). Se verifican contra una referencia que usa un entero de Python como flujo de bits, para b = 1…32, y con la fórmula de decodificación de arriba índice por índice. Reddit (A+I, 114.8 M índices): 438.1 → 246.4 MiB, en 15 s.
+**Para el kernel (3.2):** con b = 32, `(1u << b) - 1` es comportamiento indefinido en C++/CUDA (shift ≥ ancho del tipo). La máscara se calcula en 64 bits (`(1ull << b) - 1`) o se especializa b = 32. Con nuestros datos b = 18, pero los tests cubren b = 1…32.
+
 ---
 
 ## ADR-008 — Gap encoding por bloques (Parte B)

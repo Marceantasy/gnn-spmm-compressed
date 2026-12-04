@@ -38,7 +38,7 @@ Marca `- [x]` al completar y anota la fecha y la sesión. Las decisiones van en 
 
 ## Fase 3 — A: CSR con índices bit-packed
 
-- [ ] 3.1 Empaquetador en CPU (numpy vectorizado): `pack_bits(col, b)` / `unpack_bits` (formato ADR-007). **Hecho:** round-trip exacto en tests (b = 1…32, incluyendo índices que cruzan el límite entre palabras).
+- [x] 3.1 Empaquetador en CPU (numpy vectorizado): `pack_bits(col, b)` / `unpack_bits` (formato ADR-007). **Hecho:** round-trip exacto en tests (b = 1…32, incluyendo índices que cruzan el límite entre palabras). ✔ sesión 2: `src/gnnspmm/formats/bitpacked.py`; Reddit A+I 438.1 → 246.4 MiB, empaquetado en 15 s.
 - [ ] 3.2 Kernel `spmm_bitpacked.cu`: warp por fila; cada lane decodifica un índice con lectura de 64 bits (2 palabras) + shift + máscara, luego `__shfl_sync` para difundirlo. **Hecho:** tests vs. referencia (juguete, bordes, arxiv) con la misma tolerancia que 2.1.
 - [ ] 3.3 Decodificador device-only (kernel que solo desempaqueta a int32) para aislar el costo del decode. **Hecho:** igualdad exacta con `col`.
 - [ ] 3.4 Benchmark A en arxiv y Reddit vs. CSR32 propio, cuSPARSE y torch.sparse. **Hecho:** CSV + gráficos (tiempo, GB/s, bytes/arista) y conclusión de 3–5 líneas en SESSION_LOG.
