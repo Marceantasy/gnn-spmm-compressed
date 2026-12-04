@@ -23,7 +23,7 @@ def test_time_cuda_basic(flush):
         calls.append(1)
         x.mul_(1.0)
 
-    t = harness.time_cuda(fn, warmup=3, reps=7, flush_l2=flush)
+    t = harness.time_cuda(fn, warmup=3, reps=7, flush_l2=flush, min_warmup_ms=0)
     assert len(calls) == 10
     assert 0 < t.min_ms <= t.p10_ms <= t.median_ms <= t.p90_ms
     assert t.reps == 7 and t.warmup == 3 and t.flush_l2 == flush
@@ -39,9 +39,19 @@ def test_time_cuda_scales_with_work():
 
 
 @cuda
-def test_gpu_spinup_duration():
-    spent = harness.gpu_spinup(0.2)
-    assert 0.2 <= spent < 2.0
+def test_time_cuda_min_warmup_time():
+    x = torch.randn(1 << 20, device="cuda")
+    calls = []
+
+    def fn():
+        calls.append(1)
+        x.mul_(1.0)
+
+    t = harness.time_cuda(fn, warmup=2, reps=5, min_warmup_ms=100)
+    assert t.warmup_ms >= 100 and t.warmup > 2
+    assert len(calls) == t.warmup + 5
+    t0 = harness.time_cuda(fn, warmup=4, reps=5, min_warmup_ms=0)
+    assert t0.warmup == 4
 
 
 @cuda
@@ -75,7 +85,7 @@ def test_write_csv_has_metadata(tmp_path):
 def test_bench_spmm_arxiv_smoke(tmp_path):
     import bench_spmm
 
-    path = bench_spmm.main(["--dataset", "arxiv", "--feat", "32", "--warmup", "2", "--reps", "3", "--spinup-s", "0.1",
+    path = bench_spmm.main(["--dataset", "arxiv", "--feat", "32", "--warmup", "2", "--reps", "3", "--min-warmup-ms", "20",
                             "--out-dir", str(tmp_path)])
     df = pd.read_csv(path)
     assert set(df["method"]) == set(bench_spmm.ALL_METHODS)

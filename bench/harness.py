@@ -29,7 +29,8 @@ class Timing:
     mean_ms: float
     min_ms: float
     reps: int
-    warmup: int
+    warmup: int  # warmup iterations actually run (>= requested, see min_warmup_ms)
+    warmup_ms: float  # wall time spent warming up
     flush_l2: bool
 
     def as_dict(self) -> dict:
@@ -49,38 +50,38 @@ class L2Flusher:
         self.buf.fill_(1.0)
 
 
-def gpu_spinup(seconds: float = 1.0, device="cuda") -> float:
-    """Keep the GPU busy for ~``seconds`` so clocks leave idle (P8, ~210 MHz on this laptop).
-
-    Count-based warmup alone is not enough: 10 × 5 ms = 50 ms left the first
-    configuration of a run with a 21 % p10–p90 spread (ADR-015). Returns the
-    seconds actually spent.
-    """
-    import time
-
-    a = torch.randn(2048, 2048, device=device)
-    t0 = time.perf_counter()
-    while time.perf_counter() - t0 < seconds:
-        for _ in range(10):
-            a = a @ a
-            a.div_(a.abs().amax() + 1e-6)
-        torch.cuda.synchronize()
-    return time.perf_counter() - t0
-
-
 def time_cuda(fn: Callable[[], object], warmup: int = 10, reps: int = 50,
-              flush_l2: bool = False) -> Timing:
+              flush_l2: bool = False, min_warmup_ms: float = 300.0) -> Timing:
     """Time ``fn()`` (which launches GPU work on the current stream).
 
-    Each repetition is bracketed by its own pair of CUDA events; the optional L2
-    flush is enqueued *before* the start event, so it is not timed.
+    Warmup runs ``max(warmup iterations, enough iterations to last min_warmup_ms)``:
+    after any idle gap (e.g. a correctness check) this laptop GPU drops its
+    clocks, and 10 × 5 ms of warmup left a +25 % median; ≥ 200 ms fixes it
+    (ADR-015). Each repetition is bracketed by its own pair of CUDA events; the
+    optional L2 flush is enqueued *before* the start event, so it is not timed.
     """
-    if warmup < 0 or reps < 1:
-        raise ValueError("warmup >= 0 and reps >= 1")
+    import math
+    import time
+
+    if warmup < 0 or reps < 1 or min_warmup_ms < 0:
+        raise ValueError("warmup >= 0, reps >= 1 and min_warmup_ms >= 0")
     flusher = L2Flusher() if flush_l2 else None
+    t0 = time.perf_counter()
     for _ in range(warmup):
         fn()
+    done = warmup
     torch.cuda.synchronize()
+    while (elapsed_ms := (time.perf_counter() - t0) * 1e3) < min_warmup_ms:
+        if done == 0:
+            extra = 1  # no estimate of the per-call time yet
+        else:
+            per_ms = max(elapsed_ms / done, 1e-3)
+            extra = max(1, math.ceil((min_warmup_ms - elapsed_ms) / per_ms))
+        for _ in range(extra):
+            fn()
+        done += extra
+        torch.cuda.synchronize()
+    warmup_ms = (time.perf_counter() - t0) * 1e3
     starts = [torch.cuda.Event(enable_timing=True) for _ in range(reps)]
     ends = [torch.cuda.Event(enable_timing=True) for _ in range(reps)]
     for i in range(reps):
@@ -98,7 +99,8 @@ def time_cuda(fn: Callable[[], object], warmup: int = 10, reps: int = 50,
         mean_ms=float(t.mean()),
         min_ms=float(t.min()),
         reps=reps,
-        warmup=warmup,
+        warmup=done,
+        warmup_ms=warmup_ms,
         flush_l2=flush_l2,
     )
 

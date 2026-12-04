@@ -26,7 +26,7 @@ from pathlib import Path
 import torch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from harness import gpu_spinup, time_cuda, write_csv  # noqa: E402
+from harness import time_cuda, write_csv  # noqa: E402
 from metrics import add_metrics  # noqa: E402
 
 from gnnspmm.data import load_dataset  # noqa: E402
@@ -72,8 +72,8 @@ def main(argv=None):
     ap.add_argument("--flush-l2", action="store_true")
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--out-dir", type=Path, default=None)
-    ap.add_argument("--spinup-s", type=float, default=1.0,
-                    help="seconds of GPU work before the first measurement (clock ramp-up)")
+    ap.add_argument("--min-warmup-ms", type=float, default=300.0,
+                    help="minimum warmup wall time per configuration (GPU clock ramp-up)")
     args = ap.parse_args(argv)
     if args.warmup < 10 or args.reps < 50:
         print("warning: ADR-009 asks for warmup >= 10 and reps >= 50", file=sys.stderr)
@@ -82,7 +82,6 @@ def main(argv=None):
     A = DeviceCSR.from_graph(g, values=True)
     _ = A.rowptr32  # build once, outside timing
     del g
-    gpu_spinup(args.spinup_s)
     rows = []
     for F in args.feat:
         gen = torch.Generator(device="cuda").manual_seed(args.seed)
@@ -96,9 +95,10 @@ def main(argv=None):
             torch.testing.assert_close(Y, Yref, rtol=1e-4, atol=1e-5,
                                        msg=lambda msg: f"{name} F={F}: {msg}")
             del Y
-            t = time_cuda(fn, warmup=args.warmup, reps=args.reps, flush_l2=args.flush_l2)
+            t = time_cuda(fn, warmup=args.warmup, reps=args.reps, flush_l2=args.flush_l2,
+                          min_warmup_ms=args.min_warmup_ms)
             row = {"dataset": args.dataset, "method": name, "F": F, "n": A.n, "nnz": A.nnz,
-                   "max_abs_err_vs_torch": err, "seed": args.seed, "spinup_s": args.spinup_s,
+                   "max_abs_err_vs_torch": err, "seed": args.seed,
                    **t.as_dict()}
             rows.append(row)
             print(f"{args.dataset:7s} F={F:4d} {name:22s} median {t.median_ms:8.3f} ms "
