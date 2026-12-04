@@ -116,11 +116,20 @@ class BitPackedCSR:
         return int(self.words.nbytes)
 
 
-def encode(rowptr: np.ndarray, col: np.ndarray, n: int | None = None) -> BitPackedCSR:
-    """Pack a CSR pattern (e.g. A+I from ``norm.add_self_loops``); b from the column range ``n``."""
+def encode(rowptr: np.ndarray, col: np.ndarray, n: int | None = None,
+           b: int | None = None) -> BitPackedCSR:
+    """Pack a CSR pattern (e.g. A+I from ``norm.add_self_loops``).
+
+    ``b`` defaults to ⌈log₂ n⌉ for the column range ``n``; a wider ``b`` (≤ 32) may be
+    forced, e.g. byte/word-aligned widths for the task-3.5 ablation.
+    """
     rowptr = np.ascontiguousarray(rowptr, dtype=np.int64)
     n = int(rowptr.size - 1) if n is None else int(n)
-    b = bits_for(max(n, 1))
+    b_min = bits_for(max(n, 1))
+    if b is None:
+        b = b_min
+    elif not b_min <= b <= 32:
+        raise ValueError(f"b must be in [{b_min}, 32] for n = {n}")
     words = pack_bits(col, b)
     return BitPackedCSR(n=n, b=b, nnz=int(col.size), rowptr=rowptr, words=words)
 

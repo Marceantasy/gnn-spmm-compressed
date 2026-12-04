@@ -8,6 +8,7 @@ interchangeably:
 * ``gcn_aggregate_csr``        — binary pattern, dinv ⊙ ((A+I)(dinv ⊙ X)) (ADR-006 P)
 * ``gcn_aggregate_csr_values`` — explicit values (1:1 with cuSPARSE/torch.sparse)
 * ``gcn_aggregate_cusparse``   — cusparseSpMM baseline (explicit values, ``alg`` 0–3)
+* ``gcn_aggregate_bitpacked``  — bit-packed column indices (ADR-007), same kernel as CSR32
 """
 
 from __future__ import annotations
@@ -119,3 +120,65 @@ def gcn_aggregate_cusparse(A: DeviceCSR, X: torch.Tensor, alg: int | str = 0) ->
         raise ValueError("DeviceCSR without values: build it with values=True")
     alg = CUSPARSE_ALGS[alg] if isinstance(alg, str) else alg
     return ext.spmm_cusparse().spmm_cusparse(A.rowptr32, A.col, A.values, X, alg)
+
+
+
+@dataclass
+class DeviceBitPacked:
+    """Pattern of A+I with bit-packed column indices on the GPU (ADR-007), plus dinv."""
+
+    n: int
+    b: int
+    nnz: int
+    rowptr: torch.Tensor  # int64 [n+1]
+    words: torch.Tensor  # int32 view of the uint32 stream (+2 zero padding words)
+    dinv: torch.Tensor | None
+
+    @property
+    def index_bytes(self) -> int:
+        return int(self.words.numel()) * 4
+
+    @classmethod
+    def from_packed(cls, m, device="cuda", dinv=None) -> "DeviceBitPacked":
+        """From a host ``formats.bitpacked.BitPackedCSR``."""
+        return cls(
+            n=m.n, b=m.b, nnz=m.nnz,
+            rowptr=torch.from_numpy(np.ascontiguousarray(m.rowptr, np.int64)).to(device),
+            words=torch.from_numpy(m.words.view(np.int32)).to(device),
+            dinv=None if dinv is None else torch.from_numpy(dinv).to(device),
+        )
+
+    @classmethod
+    def from_graph(cls, g: Graph, device="cuda", self_loops: bool = True,
+                   b: int | None = None) -> "DeviceBitPacked":
+        """Pattern of A+I (default) or A. ``b`` forces a wider width (task 3.5), else ⌈log₂ n⌉."""
+        from .formats.bitpacked import encode
+
+        if self_loops:
+            rp, c = add_self_loops(g.rowptr, g.col, g.n)
+            dinv = gcn_dinv(rp)
+        else:
+            rp, c, dinv = g.rowptr, g.col, None
+        return cls.from_packed(encode(rp, c, g.n, b=b), device, dinv)
+
+
+def spmm_bitpacked_binary(A: DeviceBitPacked, X: torch.Tensor,
+                          row_scale: torch.Tensor | None = None, force_scalar: bool = False,
+                          group: int = 0, unroll: int = 8) -> torch.Tensor:
+    """Y = diag(row_scale) · pattern(A) · X with bit-packed indices."""
+    return ext.spmm_bitpacked().spmm_bitpacked(A.rowptr, A.words, A.b, A.nnz, X, row_scale,
+                                               force_scalar, group, unroll)
+
+
+def gcn_aggregate_bitpacked(A: DeviceBitPacked, X: torch.Tensor, force_scalar: bool = False,
+                            group: int = 0, unroll: int = 8) -> torch.Tensor:
+    """Â X from the bit-packed pattern of A+I (variant P, as ``gcn_aggregate_csr``)."""
+    if A.dinv is None:
+        raise ValueError("DeviceBitPacked without dinv: build it with self_loops=True")
+    Xs = X * A.dinv.unsqueeze(1)
+    return spmm_bitpacked_binary(A, Xs, A.dinv, force_scalar, group, unroll)
+
+
+def bitunpack(A: DeviceBitPacked) -> torch.Tensor:
+    """Decode-only kernel (task 3.3): all column indices as int32 on the GPU."""
+    return ext.spmm_bitpacked().bitunpack(A.words, A.b, A.nnz)

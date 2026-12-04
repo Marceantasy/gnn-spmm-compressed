@@ -57,3 +57,9 @@ def spmm_cusparse(verbose: bool = False):
     """cuSPARSE SpMM baseline (task 2.3); links libcusparse from CUDA_HOME/lib64."""
     return _load("gnnspmm_spmm_cusparse", ["spmm_cusparse.cu"], verbose=verbose,
                  extra_ldflags=["-lcusparse"])
+
+
+@functools.cache
+def spmm_bitpacked(verbose: bool = False):
+    """Bit-packed SpMM (task 3.2) + decode-only kernel (task 3.3), ADR-007."""
+    return _load("gnnspmm_spmm_bitpacked", ["spmm_bitpacked.cu"], verbose=verbose)
