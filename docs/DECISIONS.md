@@ -221,6 +221,8 @@ Los baselines (cuSPARSE, `torch.sparse`) reciben valores explícitos. Además se
 - **Variante con valores (2.2):** es el mismo kernel con el flag de template `VALUES`. Cada lane carga `val[e]` junto con `col[e]` (coalescido), los dos se difunden con `__shfl_sync` y se acumula con `fmaf`. Así, la diferencia con la versión binaria es **solo** el tráfico de valores (+4 B/arista) y una FMA en lugar de una suma, que es lo que queremos aislar al comparar contra cuSPARSE. Los valores son opcionales en `DeviceCSR` (`from_graph(values=True)`) para no gastar 459 MB en Reddit cuando no se usan.
 - **Interfaz común:** toda agregación tiene la firma `f(A: DeviceCSR, X) -> Â X` (`gcn_aggregate_csr`, `gcn_aggregate_csr_values`; después bit-packed y gap), para que el harness (2.4) las trate igual.
 
+**Nota (tarea 2.8):** el reparto de trabajo y el loop interno de este ADR fueron reemplazados por ADR-017 (loop uniforme en el warp, G lanes por fila, ILP de 8). La interfaz, las validaciones y la variante con valores siguen vigentes.
+
 **Limitaciones conocidas (a medir en 2.4–2.7):** con F < 128 en la ruta float4 quedan lanes ociosos (con F = 32 trabajan 8 de 32). Para F > 128, `col` se relee una vez por tile. Las alternativas son varias filas por warp con F chico y mantener más tiles en registros; se decide con números.
 
 ---
@@ -279,4 +281,32 @@ Los baselines (cuSPARSE, `torch.sparse`) reciben valores explícitos. Además se
 - `results/spmm_reddit_20261204-1908.csv` (commit `450f259`, ~20 min). Throttling monitoreado con `nvidia-smi -l 5`: reloj SM estable en 1725 MHz y memoria en 5486 MHz durante toda la corrida, 77–81 °C, y 235 de 240 muestras sin razón de throttling activa (las 5 restantes, SW power cap breve). Dispersión p10–p90 ≤ 0.6 %.
 - **`cusparse_csr_alg1` queda excluido por defecto** (`DEFAULT_METHODS`, pedido del usuario): es 3–4.5× más lento en ambos datasets, nunca gana y en Reddit consumió ~1/3 de la corrida. Se puede incluir con `--methods`.
 - **Los metadatos se capturan al inicio de la corrida** (`write_csv(..., meta=...)`). Antes se leían al escribir el CSV, así que un commit hecho durante una corrida larga se habría registrado como si fuera el que se midió.
+
+---
+
+## ADR-017 — Rediseño del kernel CSR32: ILP, loop uniforme en el warp y G lanes por fila (tarea 2.8)
+**Fecha:** 2026-12-04 · **Estado:** Aceptada
+
+**Contexto.** Después de la 2.7 estábamos detrás del mejor cuSPARSE en arxiv (2.02/1.38/1.12/1.16× para F = 32/64/128/256) y con F = 32 en Reddit (1.16×). Las hipótesis eran (1) lanes ociosos con F < 128 en la ruta float4, (2) filas cortas en arxiv (grado mediano 6) y (3) poco paralelismo de memoria: el loop hacía shuffle → load → suma vecino por vecino.
+
+**Decisión** (`csrc/spmm_csr.cu`):
+- **ILP:** U vecinos por paso (**default U = 8**), con sus U cargas de X emitidas antes de acumular.
+- **Loop uniforme en el warp:** se itera hasta el largo máximo de las filas del warp (`__reduce_max_sync`) y las filas más cortas quedan predicadas. Así los grupos siguen convergentes. Con divergencia por grupo, las cargas se serializaban: con F = 32, G = 8 y U = 4 daba 1.66×, contra 1.45× con el loop uniforme (tuning en el scratchpad).
+- **G lanes por fila** (G ∈ {8, 16, 32}, 32/G filas por warp, tile de 4·G features): implementado y testeado, pero el **default es G = 32 para todo F**, porque fue el más rápido en todas las mediciones, incluso con F = 32, donde en la ruta float4 trabajan 8 de 32 lanes. G y U quedan como parámetros (`group=`, `unroll=`) para la ablación.
+
+**Ablación** (`results/ablation_csr_{arxiv_20261204-1943,reddit_20261204-2001}.csv`, csr32_binary / cuSPARSE default):
+
+| G, U | arxiv F=32 | 64 | 128 | 256 | Reddit F=32 | 64 | 128 | 256 |
+|---|---|---|---|---|---|---|---|---|
+| 32, 1 (≈ kernel anterior) | 2.02 | 1.38 | 1.12 | 1.15 | 1.17 | 0.98 | 0.98 | 1.00 |
+| 32, 4 | 1.23 | 1.05 | 0.94 | 0.97 | 0.95 | 0.97 | 0.98 | 1.00 |
+| **32, 8 (default)** | **1.05** | **0.96** | **0.90** | **0.92** | **0.94** | **0.97** | **0.98** | **1.00** |
+| 16, 8 | 1.21 | 1.00 | — | — | 0.95 | 0.98 | — | — |
+| 8, 8 | 1.37 | 1.37 | — | — | 0.97 | 1.02 | — | — |
+
+**Lectura.** Casi toda la ganancia viene del **ILP**: la hipótesis (3) era la principal. La (1) no se confirmó, porque los grupos chicos nunca ganaron, y la (2) la resuelve el ILP, que con 8 cargas en vuelo amortiza las filas cortas. En Reddit con F ≥ 128 nada cambia: ahí manda el ancho de banda de DRAM (~130 GB/s gather, ≈ pico).
+
+**Resultado oficial** (`spmm_arxiv_20261204-1942.csv`, `spmm_reddit_20261204-1956.csv`, commit `4b79f65`), csr32_binary relativo al mejor cuSPARSE: arxiv **1.05 / 0.96 / 0.90 / 0.94**, Reddit **0.95 / 0.98 / 0.99 / 1.00**. Cumple el criterio de ≤ 1.1×. Ahora el pre-escalado de X pesa más en proporción (arxiv 1.19× con F = 32), porque la pasada extra no se aceleró; en la GCN se fusiona.
+
+**Alternativas no exploradas:** U = 16 (más registros y menos ocupación), tiles de filas en shared memory y merge-path para desbalance extremo. Quedan en "Ideas futuras" si la Fase 3 lo necesita.
 
