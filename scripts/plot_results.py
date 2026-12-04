@@ -303,6 +303,7 @@ def plot_compression(raw: pd.DataFrame, csv: Path, out_dir: Path, note: str) -> 
     ax.set_axisbelow(True)
     for side in ("top", "right", "left"):
         ax.spines[side].set_visible(False)
+    ax.spines["bottom"].set_color(REF_LINE)
     ax.set_xlim(0, max(vals) * 1.15)
     import textwrap
 
