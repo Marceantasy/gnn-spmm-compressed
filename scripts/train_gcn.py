@@ -6,7 +6,9 @@
 
 Full-batch training (Adam), model selection on the best validation accuracy,
 report the test accuracy at that epoch. Backends:
-  torch_sparse  torch.sparse.mm (native autograd)           — reference
+  torch_sparse  torch.sparse.mm (native autograd)           — reference (arxiv; does not fit
+                6 GB on Reddit: its backward transposes Â, +6.5 GB)
+  torch_sparse_sym  torch.sparse.mm forward+backward, symmetric rule — reference on Reddit
   pyg           torch_geometric GCNConv on the same sparse Â — reference
   csr32         our CSR32 kernel + custom symmetric backward
   bitpacked     our bit-packed kernel + custom symmetric backward
@@ -37,7 +39,7 @@ from gnnspmm.data import load_dataset  # noqa: E402
 from gnnspmm.envinfo import env_metadata  # noqa: E402
 from gnnspmm.models import GCN, Aggregator, PyGGCN  # noqa: E402
 
-ALL_BACKENDS = ("torch_sparse", "pyg", "csr32", "bitpacked")
+ALL_BACKENDS = ("torch_sparse", "torch_sparse_sym", "pyg", "csr32", "bitpacked")
 
 
 def accuracy(logits, y, idx):
@@ -114,6 +116,7 @@ def main(argv=None):
     y = torch.from_numpy(g.y).cuda()
     split = {k: torch.from_numpy(v).cuda() for k, v in g.split.items()}
     rows = []
+    path = None
     for seed in args.seeds:
         for backend in args.backends:
             r = run(g, X, y, split, backend, seed, args)
@@ -121,9 +124,10 @@ def main(argv=None):
             print(f"{args.dataset} {backend:12s} seed={seed} val {r['val_acc']:.4f} test {r['test_acc']:.4f} "
                   f"(epoch {r['best_epoch']}) {r['epoch_ms_median']:.1f} ms/epoch, peak {r['max_mem_gb']:.2f} GB "
                   f"(held before run {r['mem_before_gb']:.2f} GB)", flush=True)
+            # Save after every run, so a later failure does not lose finished runs (task 4.4).
+            path = write_csv(rows, "train", args.dataset, args.out_dir, meta=meta, path=path)
             gc.collect()  # belt and braces: Aggregator is cycle-free, but other objects may not be
             torch.cuda.empty_cache()
-    path = write_csv(rows, "train", args.dataset, args.out_dir, meta=meta)
     print(f"wrote {path}")
     import pandas as pd
 

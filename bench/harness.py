@@ -129,13 +129,15 @@ def results_path(experiment: str, dataset: str, out_dir: Path | None = None,
 
 
 def write_csv(rows: list[dict], experiment: str, dataset: str,
-              out_dir: Path | None = None, transform=None, meta: dict | None = None) -> Path:
+              out_dir: Path | None = None, transform=None, meta: dict | None = None,
+              path: Path | None = None) -> Path:
     """Write rows + environment metadata (same on every row) to a new CSV.
 
     ``transform(df) -> df`` (optional) runs after the metadata is added, e.g.
     ``metrics.add_metrics`` (it reads ``peak_bw_gbs`` from the metadata).
     ``meta``: metadata captured when the run *started* (recommended for long runs);
-    if omitted it is read now.
+    if omitted it is read now. ``path``: rewrite this file (incremental saving of a
+    long run: call again with the growing row list and the path returned the first time).
     """
     import pandas as pd
 
@@ -152,9 +154,10 @@ def write_csv(rows: list[dict], experiment: str, dataset: str,
     df["timestamp"] = stamp.isoformat(timespec="seconds")
     if transform is not None:
         df = transform(df)
-    path = results_path(experiment, dataset, out_dir, stamp)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    if path.exists():  # two runs within the same minute: do not overwrite
-        path = path.with_name(path.stem + f"-{stamp:%S}.csv")
+    if path is None:
+        path = results_path(experiment, dataset, out_dir, stamp)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if path.exists():  # two runs within the same minute: do not overwrite
+            path = path.with_name(path.stem + f"-{stamp:%S}.csv")
     df.to_csv(path, index=False)
     return path

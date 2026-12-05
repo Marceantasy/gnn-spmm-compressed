@@ -118,3 +118,33 @@ def test_aggregator_frees_gpu_memory_without_gc(backend):
         assert torch.cuda.memory_allocated() == before
     finally:
         gc.enable()
+
+
+
+@cuda
+def test_torch_sparse_sym_matches_native(small_graph):
+    """The symmetric-backward reference gives the same gradient as torch's native autograd."""
+    g = small_graph
+    W = torch.randn(g.n, 9, device="cuda")
+    grads = []
+    for backend in ("torch_sparse", "torch_sparse_sym"):
+        X = torch.ones(g.n, 9, device="cuda", requires_grad=True)
+        (Aggregator(g, backend)(X) * W).sum().backward()
+        grads.append(X.grad)
+    torch.testing.assert_close(grads[1], grads[0], rtol=1e-5, atol=1e-6)
+
+
+def test_write_csv_incremental(tmp_path):
+    import sys
+    from pathlib import Path
+
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "bench"))
+    import harness
+    import pandas as pd
+
+    rows = [{"a": 1}]
+    p = harness.write_csv(rows, "train", "toy", tmp_path, meta={"git_commit": "x"})
+    rows.append({"a": 2})
+    p2 = harness.write_csv(rows, "train", "toy", tmp_path, meta={"git_commit": "x"}, path=p)
+    assert p2 == p and pd.read_csv(p).a.tolist() == [1, 2]
+    assert len(list(tmp_path.glob("*.csv"))) == 1

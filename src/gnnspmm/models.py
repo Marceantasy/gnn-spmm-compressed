@@ -5,7 +5,11 @@ width (256) rather than the input width (602 on Reddit; ADR-004).
 
 Backends (all compute the same Â = D^-1/2 (A+I) D^-1/2):
   torch_sparse  torch.sparse.mm on a CSR tensor with explicit values, *native*
-                torch autograd (independent reference for the custom backward)
+                torch autograd (independent reference for the custom backward).
+                On Reddit its backward transposes Â every step: +6.5 GB and ~30×
+                slower than the forward, which does not fit 6 GB (task 4.4).
+  torch_sparse_sym  torch.sparse.mm (cuSPARSE) for forward *and* backward through
+                SymmetricAggregate (Âᵀ = Â): the Reddit-sized reference
   csr32         our CSR32 kernel (pattern of A+I, variant P) + SymmetricAggregate
   bitpacked     our bit-packed kernel (ADR-007)            + SymmetricAggregate
 """
@@ -21,7 +25,7 @@ from torch import nn
 from .autograd import symmetric_aggregate
 from .data import Graph
 
-BACKENDS = ("torch_sparse", "csr32", "bitpacked")
+BACKENDS = ("torch_sparse", "torch_sparse_sym", "csr32", "bitpacked")
 
 
 class Aggregator:
@@ -39,7 +43,7 @@ class Aggregator:
             raise ValueError(f"backend must be one of {BACKENDS}")
         self.backend = backend
         self.n = g.n
-        if backend == "torch_sparse":
+        if backend in ("torch_sparse", "torch_sparse_sym"):
             from .reference import adj_hat_csr
 
             self.A = adj_hat_csr(g, device=device)
