@@ -10,6 +10,11 @@ Orders:
   degree    descending degree (stable), hubs first
   bfs       breadth-first from the highest-degree vertex of each component
   rcm       reverse Cuthill–McKee (scipy), the classic bandwidth reducer
+  cm        rcm reversed (= Cuthill–McKee): *identical* |i − j| locality, but RCM
+            leaves the highest-degree rows at the end and CM puts them first. Our
+            row-per-warp kernel is sensitive to that (heavy blocks dispatched last
+            -> tail effect: arxiv F=16 2.24 ms with RCM vs 1.51 ms with CM, task 5.3),
+            cuSPARSE is not; ``cm`` separates locality from scheduling order.
 
 Locality (independent of any kernel): the per-edge index distance |i − j| in
 the CSR — small distances mean neighbors' feature rows sit close in memory,
@@ -22,7 +27,7 @@ import numpy as np
 
 from .data import Graph
 
-ORDERS = ("original", "degree", "bfs", "rcm")
+ORDERS = ("original", "degree", "bfs", "rcm", "cm")
 
 
 def _to_scipy(g: Graph):
@@ -56,6 +61,8 @@ def permutation(g: Graph, order: str) -> np.ndarray:
         from scipy.sparse.csgraph import reverse_cuthill_mckee
 
         return reverse_cuthill_mckee(_to_scipy(g), symmetric_mode=True).astype(np.int64)
+    if order == "cm":
+        return permutation(g, "rcm")[::-1].copy()
     raise ValueError(f"order must be one of {ORDERS}")
 
 

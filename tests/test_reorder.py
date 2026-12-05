@@ -114,3 +114,14 @@ def test_gcn_equivariance(order, backend):
         out_g = model(torch.from_numpy(g.x).cuda(), Aggregator(g, backend))
         out_h = model(torch.from_numpy(h.x).cuda(), Aggregator(h, backend))
     torch.testing.assert_close(out_h, out_g[torch.from_numpy(perm).cuda()], rtol=1e-4, atol=1e-5)
+
+
+
+def test_cm_is_reversed_rcm_with_same_locality():
+    import graphs
+
+    g = graphs.power_law(n=500, avg_deg=6)
+    p_rcm, p_cm = permutation(g, "rcm"), permutation(g, "cm")
+    np.testing.assert_array_equal(p_cm, p_rcm[::-1])
+    a, b = locality(reorder(g, "rcm")[0]), locality(reorder(g, "cm")[0])
+    assert a["mean_dist"] == b["mean_dist"] and a["bandwidth"] == b["bandwidth"]

@@ -316,7 +316,7 @@ def plot_compression(raw: pd.DataFrame, csv: Path, out_dir: Path, note: str) -> 
     return outs
 
 
-ORDER_LABELS = {"original": "original", "degree": "grado", "bfs": "BFS", "rcm": "RCM"}
+ORDER_LABELS = {"original": "original", "degree": "grado", "bfs": "BFS", "rcm": "RCM", "cm": "CM"}
 
 
 def plot_reorder(csv: Path, out_dir: Path = PLOTS) -> list[Path]:

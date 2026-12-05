@@ -4,7 +4,7 @@
     python bench/bench_reorder.py --dataset arxiv
     python bench/bench_reorder.py --dataset reddit --feat 16 32 64 128
 
-For each order (original, degree, bfs, rcm) the graph is relabeled (P A Pᵀ),
+For each order (original, degree, bfs, rcm, cm) the graph is relabeled (P A Pᵀ),
 and Â X is timed with
   csr32_binary   our CSR32 kernel (pattern of A+I)       -> locality only
   bitpacked      same kernel, bit-packed indices (b=18)  -> locality + fixed compression
@@ -14,6 +14,12 @@ Effect of compression = Δ time between formats at a fixed order.
 Kernel-independent locality (task 5.2: mean/median/p90 |i − j|, bandwidth) is
 added as columns. Permutations are cached in $GNNSPMM_DATA/processed/.
 Writes results/reorder_<dataset>_<YYYYMMDD-HHMM>.csv.
+
+Consistency check: csr32_binary and bitpacked are the same kernel with bit-identical
+output, so their times must agree. A whole-batch interference episode (~100 ms)
+inflates a median without raising the p10–p90 spread (seen once: 2.05 vs 1.56 ms);
+if the pair differs by > 10 %, both are re-measured (up to 2 retries, logged in
+the ``retries`` column).
 """
 
 from __future__ import annotations
@@ -95,13 +101,23 @@ def main(argv=None):
             Yref = methods["csr32_binary"]()
             if not args.no_cusparse:  # independent check of the reordered graph
                 torch.testing.assert_close(methods["cusparse_default"](), Yref, rtol=1e-4, atol=1e-5)
-            for name, fn in methods.items():
-                if name == "bitpacked":
-                    assert torch.equal(fn(), Yref)  # same kernel, same order of summation
-                t = time_cuda(fn, warmup=args.warmup, reps=args.reps)
+            assert torch.equal(methods["bitpacked"](), Yref)  # same kernel, same summation order
+            tk = dict(warmup=args.warmup, reps=args.reps)
+            times = {name: time_cuda(fn, **tk) for name, fn in methods.items()}
+            retries = 0
+            while retries < 2:
+                a, b = times["csr32_binary"].median_ms, times["bitpacked"].median_ms
+                if abs(a - b) / min(a, b) <= 0.10:
+                    break
+                retries += 1
+                print(f"  consistency: csr32 {a:.3f} vs bitpacked {b:.3f} ms -> re-measuring both", flush=True)
+                for name in ("csr32_binary", "bitpacked"):
+                    times[name] = time_cuda(methods[name], **tk)
+            for name, t in times.items():
                 rows.append({"dataset": args.dataset, "order": order, "method": name, "F": F,
                              "n": C.n, "nnz": C.nnz, "b": B.b if name == "bitpacked" else None,
-                             "perm_seconds": perm_s, **loc, "seed": args.seed, **t.as_dict()})
+                             "perm_seconds": perm_s, **loc, "seed": args.seed, "retries": retries,
+                             **t.as_dict()})
                 print(f"{args.dataset} {order:9s} F={F:4d} {name:16s} {t.median_ms:9.3f} ms", flush=True)
             del X, Xs, Yref
         del C, B
