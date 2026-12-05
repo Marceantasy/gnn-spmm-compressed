@@ -316,17 +316,107 @@ def plot_compression(raw: pd.DataFrame, csv: Path, out_dir: Path, note: str) -> 
     return outs
 
 
+ORDER_LABELS = {"original": "original", "degree": "grado", "bfs": "BFS", "rcm": "RCM"}
+
+
+def plot_reorder(csv: Path, out_dir: Path = PLOTS) -> list[Path]:
+    """Task 5.3: time relative to (original order, CSR32) per order × format, and locality.
+
+    Only CSR32 and bit-packed are drawn: cuSPARSE's entity color (aqua) is not
+    CVD-separable from bit-packed's (magenta) in an all-pairs dot plot (ΔE 4.4
+    deutan), so it stays in the CSV as context.
+    """
+    import textwrap
+
+    df = pd.read_csv(csv)
+    dataset = df.dataset.iloc[0]
+    orders = [o for o in ORDER_LABELS if o in set(df.order)]
+    base = df[(df.order == "original") & (df.method == "csr32_binary")].set_index("F").median_ms
+    df["rel"] = df.median_ms / df.F.map(base)
+    Fs = sorted(df.F.unique())
+    gpu = df.gpu.iloc[0] if "gpu" in df else "?"
+    note = (f"Fuente: results/{csv.name} · {gpu} · commit {df.git_commit.iloc[0]} · mediana de "
+            f"{int(df.reps.iloc[0])} reps · 1.0 = CSR32 con el orden original, por F")
+    out_dir.mkdir(parents=True, exist_ok=True)
+    outs = []
+
+    series = [("csr32_binary", SERIES["csr32_binary"]), ("bitpacked", SERIES["bitpacked"])]
+    fig, axes = plt.subplots(1, len(Fs), figsize=(2.6 * len(Fs) + 1.2, 4.2), sharey=True)
+    axes = np.atleast_1d(axes)
+    x = np.arange(len(orders))
+    for ax, F in zip(axes, Fs):
+        ax.set_facecolor(SURFACE)
+        ax.axhline(1.0, color=REF_LINE, linewidth=1, linestyle="--", zorder=1)
+        for k, (method, (color, marker, label)) in enumerate(series):
+            s = df[(df.F == F) & (df.method == method)].set_index("order").reindex(orders)
+            ax.plot(x + (k - 0.5) * 0.18, s.rel, linestyle="none", marker=marker, markersize=8,
+                    color=color, markeredgecolor=SURFACE, markeredgewidth=1.5, label=label, zorder=3)
+        ax.set_title(f"F = {F}", color=TEXT, fontsize=10, loc="left")
+        ax.set_xticks(x)
+        ax.set_xticklabels([ORDER_LABELS[o] for o in orders], fontsize=9)
+        ax.tick_params(colors=TEXT_2, labelsize=9, length=0)
+        ax.grid(True, axis="y", color=GRID, linewidth=0.8)
+        ax.set_axisbelow(True)
+        for side in ("top", "right", "left"):
+            ax.spines[side].set_visible(False)
+        ax.spines["bottom"].set_color(REF_LINE)
+    axes[0].set_ylabel("tiempo / (CSR32, orden original)", color=TEXT_2, fontsize=10)
+    lo = min(0.95, df[df.method.isin(["csr32_binary", "bitpacked"])].rel.min() * 0.97)
+    axes[0].set_ylim(lo, max(1.05, df[df.method.isin(["csr32_binary", "bitpacked"])].rel.max() * 1.03))
+    fig.suptitle(f"Reordenamientos en {dataset}: localidad (Δ entre órdenes) vs. compresión (Δ entre formatos)",
+                 x=0.01, ha="left", color=TEXT, fontsize=12)
+    handles, labels = axes[0].get_legend_handles_labels()
+    fig.legend(handles, labels, loc="upper left", bbox_to_anchor=(0.01, 0.94), ncol=2, frameon=False,
+               fontsize=9, labelcolor=TEXT)
+    fig.tight_layout(rect=(0, 0, 1, 0.9))
+    fig.text(0.01, -0.02, "\n".join(textwrap.wrap(note, 150)), color=TEXT_2, fontsize=7.5, ha="left", va="top")
+    p = out_dir / f"{csv.stem}_reorder.png"
+    fig.savefig(p, dpi=150, facecolor=SURFACE, bbox_inches="tight")
+    plt.close(fig)
+    outs.append(p)
+
+    # locality per order (kernel-independent), single series
+    loc = df.drop_duplicates("order").set_index("order").reindex(orders)
+    vals = (100 * loc.mean_dist_frac).to_numpy()
+    fig, ax = plt.subplots(figsize=(8, 0.55 * len(orders) + 1.6))
+    ax.set_facecolor(SURFACE)
+    ax.set_title(f"Localidad en {dataset}: distancia media |i − j| (% de n; menor es mejor)",
+                 loc="left", color=TEXT, fontsize=12, pad=12)
+    ypos = np.arange(len(orders))[::-1]
+    ax.barh(ypos, vals, height=0.6, color=SERIES["csr32_binary"][0], edgecolor=SURFACE, linewidth=2)
+    for y, v, o in zip(ypos, vals, orders):
+        ax.annotate(f"{v:.1f} %  (ancho de banda {int(loc.loc[o, 'bandwidth']):,})", xy=(v, y), xytext=(4, 0),
+                    textcoords="offset points", va="center", fontsize=9, color=TEXT)
+    ax.set_yticks(ypos)
+    ax.set_yticklabels([ORDER_LABELS[o] for o in orders], color=TEXT, fontsize=9)
+    ax.set_xlabel("% de n", color=TEXT_2, fontsize=10)
+    ax.tick_params(colors=TEXT_2, labelsize=9, length=0)
+    ax.grid(True, axis="x", color=GRID, linewidth=0.8)
+    ax.set_axisbelow(True)
+    for side in ("top", "right", "left"):
+        ax.spines[side].set_visible(False)
+    ax.spines["bottom"].set_color(REF_LINE)
+    ax.set_xlim(0, max(vals) * 1.6)
+    fig.text(0.01, -0.02, f"Fuente: results/{csv.name} · uniforme al azar ≈ 33.3 %", color=TEXT_2,
+             fontsize=7.5, ha="left", va="top")
+    p = out_dir / f"{csv.stem}_locality.png"
+    fig.savefig(p, dpi=150, facecolor=SURFACE, bbox_inches="tight")
+    plt.close(fig)
+    outs.append(p)
+    return outs
+
+
 def select_csvs(paths, all_: bool, results: Path = RESULTS) -> list[Path]:
     if paths:
         return [Path(p) for p in paths]
-    csvs = sorted(results.glob("spmm_*.csv"))
+    csvs = sorted(results.glob("spmm_*.csv")) + sorted(results.glob("reorder_*.csv"))
     if all_:
         return csvs
     latest = {}
-    for c in csvs:  # names sort chronologically within a dataset
-        m = re.match(r"spmm_(.+)_\d{8}-\d{4}", c.stem)
+    for c in csvs:  # names sort chronologically within (experiment, dataset)
+        m = re.match(r"(spmm|reorder)_(.+)_\d{8}-\d{4}", c.stem)
         if m:
-            latest[m.group(1)] = c
+            latest[(m.group(1), m.group(2))] = c
     return sorted(latest.values())
 
 
@@ -338,7 +428,7 @@ def main(argv=None):
     args = ap.parse_args(argv)
     outs = []
     for c in select_csvs(args.csv, args.all):
-        outs += plot_csv(c, args.out_dir)
+        outs += plot_reorder(c, args.out_dir) if c.name.startswith("reorder_") else plot_csv(c, args.out_dir)
     for o in outs:
         print(o)
     return outs

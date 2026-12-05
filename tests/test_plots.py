@@ -62,11 +62,28 @@ def test_select_latest_per_dataset(tmp_path):
     for name in ["spmm_arxiv_20261204-1827.csv", "spmm_arxiv_20261204-1837.csv",
                  "spmm_reddit_20261205-0900.csv", "other_arxiv_20261204-1837.csv"]:
         (tmp_path / name).write_text("x")
+    (tmp_path / "reorder_arxiv_20261204-2200.csv").write_text("x")
     latest = plot_results.select_csvs([], False, tmp_path)
-    assert [p.name for p in latest] == ["spmm_arxiv_20261204-1837.csv", "spmm_reddit_20261205-0900.csv"]
-    assert len(plot_results.select_csvs([], True, tmp_path)) == 3
+    assert [p.name for p in latest] == ["reorder_arxiv_20261204-2200.csv", "spmm_arxiv_20261204-1837.csv",
+                                        "spmm_reddit_20261205-0900.csv"]
+    assert len(plot_results.select_csvs([], True, tmp_path)) == 4
 
 
 @pytest.mark.parametrize("v,expected", [(2.59, 2.0), (5.0, 5.0), (0.031, 0.02), (11.0, 10.0)])
 def test_nice_below(v, expected):
     assert np.isclose(plot_results._nice_below(v), expected)
+
+
+def test_plot_reorder(tmp_path):
+    rows = []
+    for order, loc in [("original", 0.33), ("degree", 0.18), ("bfs", 0.10), ("rcm", 0.13)]:
+        for F in (16, 32):
+            for m, t in [("csr32_binary", 2.0), ("bitpacked", 1.95), ("cusparse_default", 2.1)]:
+                med = t * F / 16 * (0.7 if order == "bfs" else 1.0)
+                rows.append(dict(dataset="toy", order=order, method=m, F=F, median_ms=med, reps=50,
+                                 gpu="X", git_commit="abc", mean_dist_frac=loc, bandwidth=100))
+    csv = tmp_path / "reorder_toy_20261204-1200.csv"
+    pd.DataFrame(rows).to_csv(csv, index=False)
+    outs = plot_results.plot_reorder(csv, tmp_path / "plots")
+    assert [o.name for o in outs] == ["reorder_toy_20261204-1200_reorder.png", "reorder_toy_20261204-1200_locality.png"]
+    assert all(o.stat().st_size > 10_000 for o in outs)
