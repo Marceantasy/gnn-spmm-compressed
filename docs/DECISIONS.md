@@ -379,3 +379,35 @@ Bytes/arista del formato en Reddit: CSR32 binario 4.02, **bit-packed 2.27**, b =
 
 Los tres siguen la misma trayectoria de loss y validación (época por época, a 4 decimales). El tiempo por época es igual entre backends: en Reddit la SpMM ya estaba a la par de cuSPARSE con F = 256 y 41 (ADR-017), y el bit-packing ahorra ~0.5 % ahí. **La diferencia está en la memoria:** bit-packed usa 0.66 GB menos que cuSPARSE (sin valores, índices de 18 bits) y 0.20 GB menos que CSR32. Y **el backward simétrico es lo que permite entrenar en 6 GB**: el nativo necesitaría ~7.4 GB.
 
+---
+
+## ADR-021 — Resultados de la Fase 5: la localidad pesa mucho más que la compresión, y el efecto de cola de un warp por fila
+**Fecha:** 2026-12-04 · **Estado:** Aceptada
+
+**Diseño** (`bench/bench_reorder.py`). Para cada orden se reetiqueta el grafo (P A Pᵀ; permutaciones cacheadas en `$GNNSPMM_DATA/processed/`), se calcula la localidad independiente del kernel (5.2) y se mide `csr32_binary` (solo localidad), `bitpacked` (localidad + compresión fija; mismo kernel y salida idéntica bit a bit) y `cusparse_default` (contexto, verificado contra el nuestro en cada orden). **Chequeo de consistencia:** como csr32 y bitpacked son el mismo kernel, si sus tiempos difieren más de 10 % se vuelven a medir (columna `retries`). Atrapó dos veces la misma interferencia de tanda completa (BFS, F = 16, la primera medición después del cálculo en CPU del orden: 2.0 ms contra 1.5 ms). Se agregó el orden **`cm`** (RCM invertido = Cuthill–McKee): **la misma localidad |i−j| que RCM**, pero con las filas de mayor grado al principio en vez de al final.
+
+**Localidad** (distancia media |i−j| como % de n; al azar ≈ 33.3 %):
+
+| | original | grado | BFS | RCM/CM |
+|---|---|---|---|---|
+| arxiv | 33.2 | 18.5 | **10.4** | 13.3 |
+| Reddit | 33.3 | 15.9 | **14.4** | 16.6 |
+
+Los dos datasets vienen en un orden prácticamente aleatorio. Calcular el orden en Reddit: BFS 21 s, RCM 4.7 s.
+
+**Tiempo** (csr32_binary relativo al mismo kernel con el orden original; F = 16 / 32 / 64 / 128):
+
+| | grado | BFS | RCM | CM |
+|---|---|---|---|---|
+| arxiv | 0.83 / 0.88 / 0.91 / 0.94 | 0.75 / 0.72 / 0.74 / 0.77 | 1.08 / 0.99 / 0.85 / 0.81 | **0.73 / 0.70 / 0.72 / 0.75** |
+| Reddit | 0.72 / 0.83 / 0.87 / 0.91 | 0.53 / 0.58 / 0.66 / 0.75 | **0.49 / 0.57 / 0.64 / 0.73** | 0.50 / 0.60 / 0.67 / 0.76 |
+
+**Compresión con orden fijo** (bitpacked / csr32): arxiv 0.99–1.00 en todos los órdenes; Reddit original 0.980–0.995 y **reordenado 0.965–0.997** (F = 32: 0.980 → 0.965–0.969).
+
+**Conclusiones.**
+1. **El efecto de la localidad supera ampliamente al de la compresión:** reordenar ahorra 25–51 % del tiempo y comprimir 0.5–3.5 %. La variable que domina es el reuso de las filas de X en L2 (1.5 MB), no los bytes de índices.
+2. **La compresión rinde más cuando hay localidad** (Reddit F = 32: −2.0 % → −3.5 %): al bajar el tráfico de X, los índices pasan a ser una fracción mayor. Confirma la hipótesis de la Fase 3.
+3. **Efecto de cola de un warp por fila:** en arxiv, RCM y CM tienen localidad idéntica, pero nuestro kernel tarda 2.24 ms con RCM y 1.51 ms con CM (F = 16). RCM deja la fila más pesada al 99.6 % del índice y esos bloques se despachan al final. cuSPARSE (balanceado) no cambia (1.505 contra 1.507). En Reddit no pasa, porque la fila más pesada tiene ~44× el grado medio, contra ~960× en arxiv. Mitigación posible: "Ideas futuras".
+4. **Frente a cuSPARSE:** el reordenamiento nos ayuda más con F chico (Reddit RCM F = 16: 0.62× de cuSPARSE). Con F ≥ 64 y buena localidad, cuSPARSE queda 4–8 % adelante (Reddit CM/RCM), lo que sugiere que aprovecha un reuso que nuestro kernel no (a investigar en la Fase 6 con Nsight).
+5. **Recomendación práctica:** para GNN en GPUs con L2 chica, aplicar un reordenamiento de localidad (BFS o CM, baratos) antes que comprimir; las dos cosas se suman.
+

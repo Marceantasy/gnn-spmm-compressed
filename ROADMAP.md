@@ -52,13 +52,13 @@ Marca `- [x]` al completar y anota la fecha y la sesión. Las decisiones van en 
 - [x] 4.4 Entrenar en Reddit full-batch. **Hecho:** accuracy de test registrada (~93–95 % esperado), tiempo por epoch, `max_memory_allocated`; cabe en 6 GB (ver ADR-004). ✔ sesión 2: `results/train_reddit_20261204-2235.csv`, 200 épocas: test **95.05 %** en csr32, bitpacked y torch_sparse_sym (misma trayectoria); 2.34–2.36 s/época; pico 2.25 (bitpacked) / 2.45 (csr32) / 2.91 GB (torch_sparse_sym). El autograd nativo de torch.sparse no entra en 6 GB (ADR-020).
 - [ ] 4.5 (Opcional) `setup.py` / build AOT. **Hecho:** `pip install -e .` compila las extensiones.
 
-## Fase 5 — B (reducida): reordenamientos y localidad vs. compresión
+## Fase 5 — B (reducida): reordenamientos y localidad vs. compresión ✅ (sesión 2, 2026-12-04)
 
 *Reducida en la sesión 2 a pedido del usuario (ADR-018): el gap encoding por bloques pasó a "Ideas futuras". Se mantiene el experimento que separa el efecto de la localidad del de la compresión, con dos formatos en lugar de tres.*
 
 - [x] 5.1 Reordenamientos `original | degree | bfs | rcm` (`scipy.sparse.csgraph.reverse_cuthill_mckee`) como permutaciones aplicadas a A, X, y, splits. **Hecho:** test de que la SpMM y la GCN son equivariantes a la permutación (resultado permutado == resultado del grafo permutado). ✔ sesión 2: `src/gnnspmm/reorder.py`; equivarianza de SpMM (CPU) y de GCN (csr32/bitpacked, GPU).
-- [ ] 5.2 *(función `reorder.locality` hecha en la sesión 2; falta llevarla al CSV del experimento 5.3)* Métrica de localidad independiente del kernel: distancia media |i−j| por arista, ancho de banda de la matriz y, opcionalmente, reuso de X estimado con una ventana del tamaño de L2. **Hecho:** columnas en el CSV del experimento, calculadas en CPU.
-- [ ] 5.3 Experimento 4 órdenes × 2 formatos: (a) CSR32 (solo localidad) y (b) bit-packed (localidad + compresión fija), en arxiv y Reddit, con F ∈ {8 o 16, 32, 64, 128}. **Hecho:** CSV + tabla en SESSION_LOG + gráfico. El efecto de la localidad = Δ en CSR32 entre órdenes; el de la compresión = Δ entre formatos con orden fijo.
+- [x] 5.2 Métrica de localidad independiente del kernel: distancia media |i−j| por arista, ancho de banda de la matriz y, opcionalmente, reuso de X estimado con una ventana del tamaño de L2. **Hecho:** columnas en el CSV del experimento, calculadas en CPU. ✔ sesión 2: `reorder.locality` → columnas `mean_dist`, `median_dist`, `p90_dist`, `bandwidth`, `mean_dist_frac` en `results/reorder_*.csv` (sin la estimación de reuso en L2, que era opcional).
+- [x] 5.3 Experimento 4 órdenes × 2 formatos: (a) CSR32 (solo localidad) y (b) bit-packed (localidad + compresión fija), en arxiv y Reddit, con F ∈ {8 o 16, 32, 64, 128}. **Hecho:** CSV + tabla en SESSION_LOG + gráfico. El efecto de la localidad = Δ en CSR32 entre órdenes; el de la compresión = Δ entre formatos con orden fijo. ✔ sesión 2 (ADR-021): `results/reorder_{arxiv_20261204-2306,reddit_20261204-2322}.csv` + plots `_reorder`/`_locality`. Se agregó el orden `cm` (RCM invertido) para separar localidad de orden de planificación.
 
 ## Fase 6 — Análisis, Nsight Compute y README
 
@@ -71,6 +71,8 @@ Marca `- [x]` al completar y anota la fecha y la sesión. Las decisiones van en 
 
 ## Ideas futuras
 
+- **Despachar las filas en orden de grado descendente** (arreglo de indirección `row_order` en el kernel, "el trabajo más largo primero"): elimina la sensibilidad del kernel al lugar donde el grafo pone sus hubs (arxiv: RCM 2.24 ms contra CM 1.51 ms con la misma localidad, ADR-021). Alternativa: particionar las filas muy largas entre varios warps.
+- **Con buena localidad y F ≥ 64, cuSPARSE nos pasa por 4–8 % en Reddit** (ADR-021): investigar con Nsight qué reuso aprovecha (¿tiling de filas?).
 - **Gap encoding por bloques de 32 (estilo PForDelta) con prefix sum intra-warp** (antes tareas 5.2, 5.3 y 5.6; diseño en ADR-008). Ver ADR-018: se pospuso para acortar el proyecto. Con un reordenamiento que agrupe vecinos (RCM/BFS), los gaps se achican y la compresión adaptativa debería superar a los 18 bits fijos.
 - Elias-Fano por fila (acceso aleatorio + compresión cercana al óptimo para listas ordenadas).
 - Features en INT8/FP16 con escalado por fila (reduce el tráfico de X, que domina cuando F es grande).
