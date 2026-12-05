@@ -48,7 +48,7 @@ Marca `- [x]` al completar y anota la fecha y la sesión. Las decisiones van en 
 
 - [x] 4.1 `torch.autograd.Function` `CompressedSpMM` (forward = kernel; backward = mismo kernel porque Âᵀ = Â). **Hecho:** `torch.autograd.gradcheck` en float64 sobre un grafo de juguete (requiere instanciación double del kernel o comparación del grad contra la referencia en float32). ✔ sesión 2: `src/gnnspmm/autograd.py` (SymmetricAggregate). gradcheck float64 del wiring + grads de csr32/bitpacked = autograd nativo de torch.sparse en float32 (grafos chicos y arxiv).
 - [x] 4.2 Clase `GCN` de 2 capas (orden XW→ÂXW, dropout, ReLU) con backend seleccionable: `torch_sparse` | `csr32` | `bitpacked`. **Hecho:** un forward con cada backend da las mismas logits (tol 1e-4). ✔ sesión 2: `src/gnnspmm/models.py` (GCN con init glorot igual a GCNConv, Aggregator, PyGGCN). Logits y grads iguales entre backends (tol 1e-4).
-- [ ] 4.3 `scripts/train_gcn.py` para arxiv (splits OGB, semilla fija, 3 semillas). **Hecho:** accuracy de test de cada backend dentro de ±0.5 pp de la referencia (`torch.sparse` y PyG `GCNConv` con `adj_t`), ~71 % esperado.
+- [x] 4.3 `scripts/train_gcn.py` para arxiv (splits OGB, semilla fija, 3 semillas). **Hecho:** accuracy de test de cada backend dentro de ±0.5 pp de la referencia (`torch.sparse` y PyG `GCNConv` con `adj_t`), ~71 % esperado. ✔ sesión 2: `results/train_arxiv_20261204-2117.csv`. Test (3 semillas): csr32 = bitpacked 69.10 %, torch_sparse 69.16 %, PyG 69.01 % → Δ −0.06 / +0.10 pp. ~69 % y no ~71 %: 2 capas sin BatchNorm (el 71.7 % de OGB es de 3 capas con BN) y 500 épocas casi sin converger. 1.32× más rápido por época (93.8 frente a 124.0 ms).
 - [ ] 4.4 Entrenar en Reddit full-batch. **Hecho:** accuracy de test registrada (~93–95 % esperado), tiempo por epoch, `max_memory_allocated`; cabe en 6 GB (ver ADR-004).
 - [ ] 4.5 (Opcional) `setup.py` / build AOT. **Hecho:** `pip install -e .` compila las extensiones.
 
@@ -56,8 +56,8 @@ Marca `- [x]` al completar y anota la fecha y la sesión. Las decisiones van en 
 
 *Reducida en la sesión 2 a pedido del usuario (ADR-018): el gap encoding por bloques pasó a "Ideas futuras". Se mantiene el experimento que separa el efecto de la localidad del de la compresión, con dos formatos en lugar de tres.*
 
-- [ ] 5.1 Reordenamientos `original | degree | bfs | rcm` (`scipy.sparse.csgraph.reverse_cuthill_mckee`) como permutaciones aplicadas a A, X, y, splits. **Hecho:** test de que la SpMM y la GCN son equivariantes a la permutación (resultado permutado == resultado del grafo permutado).
-- [ ] 5.2 Métrica de localidad independiente del kernel: distancia media |i−j| por arista, ancho de banda de la matriz y, opcionalmente, reuso de X estimado con una ventana del tamaño de L2. **Hecho:** columnas en el CSV del experimento, calculadas en CPU.
+- [x] 5.1 Reordenamientos `original | degree | bfs | rcm` (`scipy.sparse.csgraph.reverse_cuthill_mckee`) como permutaciones aplicadas a A, X, y, splits. **Hecho:** test de que la SpMM y la GCN son equivariantes a la permutación (resultado permutado == resultado del grafo permutado). ✔ sesión 2: `src/gnnspmm/reorder.py`; equivarianza de SpMM (CPU) y de GCN (csr32/bitpacked, GPU).
+- [ ] 5.2 *(función `reorder.locality` hecha en la sesión 2; falta llevarla al CSV del experimento 5.3)* Métrica de localidad independiente del kernel: distancia media |i−j| por arista, ancho de banda de la matriz y, opcionalmente, reuso de X estimado con una ventana del tamaño de L2. **Hecho:** columnas en el CSV del experimento, calculadas en CPU.
 - [ ] 5.3 Experimento 4 órdenes × 2 formatos: (a) CSR32 (solo localidad) y (b) bit-packed (localidad + compresión fija), en arxiv y Reddit, con F ∈ {8 o 16, 32, 64, 128}. **Hecho:** CSV + tabla en SESSION_LOG + gráfico. El efecto de la localidad = Δ en CSR32 entre órdenes; el de la compresión = Δ entre formatos con orden fijo.
 
 ## Fase 6 — Análisis, Nsight Compute y README
