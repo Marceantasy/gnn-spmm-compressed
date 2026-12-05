@@ -406,6 +406,100 @@ def plot_reorder(csv: Path, out_dir: Path = PLOTS) -> list[Path]:
     return outs
 
 
+# Peak FP32 of the RTX 3050 6GB Laptop (GA107): 20 SMs × 128 FP32 lanes × 2 FLOP (FMA) × clock.
+# Clock = 1.725 GHz, the *sustained* SM clock logged by nvidia-smi under load in our
+# benchmark runs (the rated boost is 2.1 GHz but this 50 W laptop part never held it).
+SM_FP32_LANES = 128
+SUSTAINED_SM_GHZ = 1.725
+
+
+def plot_roofline(csvs: list[Path], out_dir: Path = PLOTS) -> list[Path]:
+    """Task 6.2: roofline (performance vs arithmetic intensity) from spmm_* CSVs, one panel each.
+
+    FLOPs = 2·nnz·F for every method (nominal SpMM work, comparable across formats).
+    Intensity = FLOPs / gather-model traffic (realistic when X ≫ L2; ADR-015). A dotted
+    line marks the intensity with *perfect* reuse of X (min model, largest F): the
+    headroom that locality (Phase 5) can reclaim. cuSPARSE is drawn as a neutral gray
+    reference mark (hollow), not as a categorical series (its aqua is not CVD-separable
+    from bit-packed's magenta in a scatter).
+    """
+    import textwrap
+
+    from metrics import add_metrics
+
+    frames = []
+    for c in csvs:
+        df = pd.read_csv(c)
+        if "gbs_gather" not in df:
+            df = add_metrics(df)
+        df["source"] = c.name
+        frames.append(df)
+    if not frames:
+        return []
+    out_dir.mkdir(parents=True, exist_ok=True)
+    datasets = [f.dataset.iloc[0] for f in frames]
+    fig, axes = plt.subplots(1, len(frames), figsize=(5.2 * len(frames) + 0.6, 4.6), sharey=True)
+    axes = np.atleast_1d(axes)
+    peak_bw = float(frames[0].peak_bw_gbs.iloc[0])
+    sms = int(frames[0].sm_count.iloc[0]) if "sm_count" in frames[0] else 20
+    peak_gflops = sms * SM_FP32_LANES * 2 * SUSTAINED_SM_GHZ
+    ridge = peak_gflops / peak_bw
+    xs = np.logspace(-2, 3, 200)
+    marks = [("csr32_binary", SERIES["csr32_binary"][0], "o", True, "CSR32 binario (nuestro)"),
+             ("bitpacked", SERIES["bitpacked"][0], "v", True, "Bit-packed (nuestro)"),
+             ("cusparse_best", TEXT_2, "D", False, "cuSPARSE, mejor alg. (referencia)")]
+    for ax, df, ds in zip(axes, frames, datasets):
+        ax.set_facecolor(SURFACE)
+        ax.plot(xs, np.minimum(peak_gflops, xs * peak_bw), color=REF_LINE, linewidth=1.5, zorder=1)
+        cus = df[df.method.str.startswith("cusparse_")]
+        best = cus.loc[cus.groupby("F").median_ms.idxmin()].assign(method="cusparse_best")
+        d = pd.concat([df[df.method.isin(["csr32_binary", "bitpacked"])], best])
+        d = d.assign(flops=2.0 * d.nnz * d.F)
+        d = d.assign(ai=d.flops / d.traffic_gather_bytes, gflops=d.flops / (d.median_ms * 1e-3) / 1e9)
+        for method, color, marker, filled, label in marks:
+            s_ = d[d.method == method]
+            ax.plot(s_.ai, s_.gflops, linestyle="none", marker=marker, markersize=7,
+                    markerfacecolor=color if filled else SURFACE, markeredgecolor=color,
+                    markeredgewidth=1.5 if not filled else 1.0, label=label, zorder=3)
+        Fmax = d.F.max()
+        row = d[(d.method == "csr32_binary") & (d.F == Fmax)].iloc[0]
+        ai_min = row.flops / row.traffic_min_bytes
+        ax.axvline(ai_min, color=REF_LINE, linewidth=1, linestyle=":", zorder=1)
+        ax.annotate(f"reuso perfecto de X\n(F={Fmax}): {ai_min:.0f} FLOP/B", xy=(ai_min, 2.0),
+                    xytext=(-4, 0), textcoords="offset points", ha="right", fontsize=8, color=TEXT_2)
+        ax.set_xscale("log")
+        ax.set_yscale("log")
+        ax.set_xlim(1e-2, 1e3)
+        ax.set_ylim(1, peak_gflops * 3)
+        ax.set_title(ds, loc="left", color=TEXT, fontsize=11)
+        ax.set_xlabel("intensidad aritmética [FLOP/byte, modelo gather]", color=TEXT_2, fontsize=9.5)
+        ax.tick_params(colors=TEXT_2, labelsize=9, length=0)
+        ax.grid(True, which="major", color=GRID, linewidth=0.8)
+        ax.set_axisbelow(True)
+        for side in ("top", "right", "left"):
+            ax.spines[side].set_visible(False)
+        ax.spines["bottom"].set_color(REF_LINE)
+        ax.annotate(f"{peak_bw:.1f} GB/s", xy=(0.03, 0.03 * peak_bw), rotation=0, fontsize=8, color=TEXT_2,
+                    xytext=(0, 6), textcoords="offset points")
+        ax.annotate(f"pico FP32 ≈ {peak_gflops/1e3:.1f} TFLOP/s", xy=(ridge * 1.3, peak_gflops), fontsize=8,
+                    color=TEXT_2, xytext=(0, 4), textcoords="offset points")
+    axes[0].set_ylabel("rendimiento [GFLOP/s]", color=TEXT_2, fontsize=10)
+    fig.suptitle("Roofline de la SpMM Â·X: todos los métodos quedan sobre el techo de memoria",
+                 x=0.01, ha="left", color=TEXT, fontsize=12)
+    handles, labels = axes[0].get_legend_handles_labels()
+    fig.legend(handles, labels, loc="upper left", bbox_to_anchor=(0.01, 0.94), ncol=3, frameon=False,
+               fontsize=9, labelcolor=TEXT)
+    fig.tight_layout(rect=(0, 0, 1, 0.88))
+    note = ("Fuente: " + ", ".join(f"results/{f.source.iloc[0]}" for f in frames)
+            + f" · FLOPs = 2·nnz·F · pico FP32 = {sms} SMs × {SM_FP32_LANES} × 2 × {SUSTAINED_SM_GHZ} GHz "
+            "(reloj sostenido medido) · puntos sobre el techo: reuso de X en L2 que el modelo gather no cuenta")
+    fig.text(0.01, -0.02, "\n".join(textwrap.wrap(note, 160)), color=TEXT_2, fontsize=7.5, ha="left", va="top")
+    p = out_dir / "roofline.png"
+    fig.savefig(p, dpi=150, facecolor=SURFACE, bbox_inches="tight")
+    plt.close(fig)
+    return [p]
+
+
 def select_csvs(paths, all_: bool, results: Path = RESULTS) -> list[Path]:
     if paths:
         return [Path(p) for p in paths]
@@ -427,8 +521,12 @@ def main(argv=None):
     ap.add_argument("--out-dir", type=Path, default=PLOTS)
     args = ap.parse_args(argv)
     outs = []
-    for c in select_csvs(args.csv, args.all):
+    selected = select_csvs(args.csv, args.all)
+    for c in selected:
         outs += plot_reorder(c, args.out_dir) if c.name.startswith("reorder_") else plot_csv(c, args.out_dir)
+    if not args.csv:  # roofline from the latest spmm CSV of each dataset (with F = 8..256)
+        latest = [c for c in select_csvs([], False) if c.name.startswith("spmm_")]
+        outs += plot_roofline(latest, args.out_dir)
     for o in outs:
         print(o)
     return outs

@@ -87,3 +87,12 @@ def test_plot_reorder(tmp_path):
     outs = plot_results.plot_reorder(csv, tmp_path / "plots")
     assert [o.name for o in outs] == ["reorder_toy_20261204-1200_reorder.png", "reorder_toy_20261204-1200_locality.png"]
     assert all(o.stat().st_size > 10_000 for o in outs)
+
+
+def test_plot_roofline(tmp_path):
+    csv = _fake_csv(tmp_path / "spmm_toy_20261204-1200.csv")
+    df = pd.read_csv(csv)
+    df["sm_count"] = 20
+    df.to_csv(csv, index=False)
+    outs = plot_results.plot_roofline([csv], tmp_path / "plots")
+    assert [o.name for o in outs] == ["roofline.png"] and outs[0].stat().st_size > 10_000
