@@ -20,6 +20,7 @@ with accuracies, median epoch time and peak GPU memory.
 from __future__ import annotations
 
 import argparse
+import gc
 import sys
 import time
 from pathlib import Path
@@ -47,6 +48,9 @@ def run(g, X, y, split, backend, seed, args):
     torch.manual_seed(seed)
     np.random.seed(seed)
     n_cls = int(y.max().item()) + 1
+    # Memory already held before this run (X, y, splits, CUDA context caches). Must stay
+    # constant across runs: a growing value means a previous run leaked (task 4.4).
+    mem_before = torch.cuda.memory_allocated()
     torch.cuda.reset_peak_memory_stats()
     if backend == "pyg":
         from gnnspmm.reference import adj_hat_csr
@@ -84,6 +88,8 @@ def run(g, X, y, split, backend, seed, args):
         "val_acc": best_val, "test_acc": test_at_best, "final_loss": loss.item(),
         "epoch_ms_median": 1e3 * float(np.median(times[1:] if len(times) > 1 else times)),
         "max_mem_gb": torch.cuda.max_memory_allocated() / 1e9,
+        "mem_before_gb": mem_before / 1e9,
+        "max_mem_run_gb": (torch.cuda.max_memory_allocated() - mem_before) / 1e9,
         "hidden": args.hidden, "lr": args.lr, "dropout": args.dropout, "wd": args.wd,
     }
 
@@ -113,8 +119,9 @@ def main(argv=None):
             r = run(g, X, y, split, backend, seed, args)
             rows.append({"dataset": args.dataset, **r})
             print(f"{args.dataset} {backend:12s} seed={seed} val {r['val_acc']:.4f} test {r['test_acc']:.4f} "
-                  f"(epoch {r['best_epoch']}) {r['epoch_ms_median']:.1f} ms/epoch, {r['max_mem_gb']:.2f} GB",
-                  flush=True)
+                  f"(epoch {r['best_epoch']}) {r['epoch_ms_median']:.1f} ms/epoch, peak {r['max_mem_gb']:.2f} GB "
+                  f"(held before run {r['mem_before_gb']:.2f} GB)", flush=True)
+            gc.collect()  # belt and braces: Aggregator is cycle-free, but other objects may not be
             torch.cuda.empty_cache()
     path = write_csv(rows, "train", args.dataset, args.out_dir, meta=meta)
     print(f"wrote {path}")

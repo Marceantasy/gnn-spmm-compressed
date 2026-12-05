@@ -91,3 +91,30 @@ def test_kernel_grad_arxiv(backend):
     (ref(X1) * W).sum().backward()
     (ours(X2) * W).sum().backward()
     torch.testing.assert_close(X2.grad, X1.grad, rtol=1e-4, atol=1e-5)
+
+
+
+@cuda
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_aggregator_frees_gpu_memory_without_gc(backend):
+    """Dropping an Aggregator must release its GPU arrays immediately (no reference cycle)."""
+    import gc
+
+    import graphs
+
+    g = graphs.power_law(n=20_000, avg_deg=20)
+    gc.collect()
+    torch.cuda.synchronize()
+    before = torch.cuda.memory_allocated()
+    gc.disable()
+    try:
+        agg = Aggregator(g, backend)
+        X = torch.randn(g.n, 8, device="cuda")
+        agg(X)
+        del X
+        assert torch.cuda.memory_allocated() > before
+        del agg
+        torch.cuda.synchronize()
+        assert torch.cuda.memory_allocated() == before
+    finally:
+        gc.enable()

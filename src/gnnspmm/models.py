@@ -12,6 +12,8 @@ Backends (all compute the same Â = D^-1/2 (A+I) D^-1/2):
 
 from __future__ import annotations
 
+from functools import partial
+
 import torch
 import torch.nn.functional as F
 from torch import nn
@@ -23,7 +25,14 @@ BACKENDS = ("torch_sparse", "csr32", "bitpacked")
 
 
 class Aggregator:
-    """Device-resident Â for one backend; ``agg(X)`` returns Â X with autograd."""
+    """Device-resident Â for one backend; ``agg(X)`` returns Â X with autograd.
+
+    The op is a ``functools.partial`` over the device structure, never a lambda that
+    captures ``self``: such a lambda forms a reference cycle (self -> _op -> self), so
+    the GPU arrays would outlive the Aggregator until the cyclic GC runs. In task 4.4
+    that kept previous backends' Â alive and filled the 6 GB VRAM (WDDM then spills
+    to host memory and training stalls instead of raising OOM).
+    """
 
     def __init__(self, g: Graph, backend: str, device="cuda"):
         if backend not in BACKENDS:
@@ -34,17 +43,17 @@ class Aggregator:
             from .reference import adj_hat_csr
 
             self.A = adj_hat_csr(g, device=device)
-            self._op = lambda X: torch.sparse.mm(self.A, X)
+            self._op = partial(torch.sparse.mm, self.A)
         elif backend == "csr32":
             from .spmm import DeviceCSR, gcn_aggregate_csr
 
             self.A = DeviceCSR.from_graph(g, device=device)
-            self._op = lambda X: gcn_aggregate_csr(self.A, X)
+            self._op = partial(gcn_aggregate_csr, self.A)
         else:
             from .spmm import DeviceBitPacked, gcn_aggregate_bitpacked
 
             self.A = DeviceBitPacked.from_graph(g, device=device)
-            self._op = lambda X: gcn_aggregate_bitpacked(self.A, X)
+            self._op = partial(gcn_aggregate_bitpacked, self.A)
 
     def __call__(self, X: torch.Tensor) -> torch.Tensor:
         if self.backend == "torch_sparse":
