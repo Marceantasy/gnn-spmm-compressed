@@ -7,13 +7,13 @@ Marca `- [x]` al completar y anota la fecha y la sesión. Las decisiones van en 
 
 ## Fase 0 — Entorno y scaffolding ✅ (sesión 1, 2026-12-04)
 
-- [x] 0.1 Detectar hardware/entorno y registrarlo en AGENTS.md. **Hecho:** sección Hardware completa; `python scripts/env_report.py` lo reproduce.
+- [x] 0.1 Detectar hardware/entorno y registrarlo (hoy en docs/SETUP.md). **Hecho:** tabla de hardware completa; `python scripts/env_report.py` lo reproduce.
 - [x] 0.2 Elegir `-arch` y versiones (ADR-002, ADR-003). **Hecho:** ADRs escritos.
-- [x] 0.3 Estructura de carpetas, `pyproject.toml`, `.gitignore`, venv fuera de OneDrive. **Hecho:** árbol como en AGENTS.md.
-- [x] 0.4 Archivos de memoria: AGENTS.md, CLAUDE.md, ROADMAP.md, docs/DECISIONS.md, docs/SESSION_LOG.md.
+- [x] 0.3 Estructura de carpetas, `pyproject.toml`, `.gitignore`, venv fuera de OneDrive. **Hecho:** árbol como en docs/SETUP.md.
+- [x] 0.4 Documentación del proyecto: ROADMAP.md y docs/DECISIONS.md (ADRs).
 - [x] 0.5 Extensión trivial JIT (`csrc/trivial_kernel.cu`) + `tests/test_env.py`. **Hecho:** `pytest tests/test_env.py` pasa y `compiled_arch()==860`.
 - [x] 0.6 `git init` + primer commit.
-- [x] 0.7 Repo de trabajo movido a `~/proyectos/gnn-spmm-compressed` + `scripts/sync_to_onedrive.sh` hacia el espejo de OneDrive (ADR-011). **Hecho:** el sync imprime HEAD igual en ambos.
+- [x] 0.7 Repo de trabajo movido a `~/proyectos/gnn-spmm-compressed` + script local (fuera del repo público) que lo copia a un espejo en OneDrive (ADR-011). **Hecho:** el sync imprime HEAD igual en ambos.
 
 ## Fase 1 — Datos, simetrización, normalización, CSR y referencia ✅ (sesión 2, 2026-12-04)
 
@@ -30,10 +30,10 @@ Marca `- [x]` al completar y anota la fecha y la sesión. Las decisiones van en 
 - [x] 2.2 Variante con valores explícitos (float32 por arista) para comparar 1:1 con cuSPARSE. **Hecho:** tests pasan; el mismo harness corre ambas. ✔ sesión 2: `spmm_csr_values` (mismo kernel, flag de template). El harness de la 2.4 las corre por igual con la firma `f(DeviceCSR, X)`.
 - [x] 2.3 Wrapper de cuSPARSE SpMM (`cusparseSpMM`, CSR, `CUSPARSE_SPMM_CSR_ALG2` y default). **Hecho:** test de correctitud + aparece en el benchmark. ✔ sesión 2: `csrc/spmm_cusparse.cu` + `gcn_aggregate_cusparse(A, X, alg)`, con los 4 algoritmos testeados (default, CSR_ALG1–3). Aparece en el benchmark cuando exista el harness (2.4).
 - [x] 2.4 `bench/harness.py`: CUDA events, warmup (≥10), mediana de N (≥50), semilla fija, flush opcional de L2 entre repeticiones, CSV con metadatos (`envinfo.env_metadata()`: GPU, commit, versiones). **Hecho:** `python bench/bench_spmm.py --dataset arxiv` escribe `results/spmm_arxiv_<fecha>.csv`. ✔ sesión 2: `results/spmm_arxiv_20261204-1827.csv`.
-- [x] 2.5 Métricas: bytes/arista (índices, valores, rowptr), GB/s efectivo con un modelo de tráfico documentado (bytes mínimos: rowptr + índices + X leído una vez + Y escrito), % del pico teórico. **Hecho:** columnas en el CSV + fórmula documentada en AGENTS.md. ✔ sesión 2: `bench/metrics.py` (modelos min y gather), `results/spmm_arxiv_20261204-1837.csv`.
+- [x] 2.5 Métricas: bytes/arista (índices, valores, rowptr), GB/s efectivo con un modelo de tráfico documentado (bytes mínimos: rowptr + índices + X leído una vez + Y escrito), % del pico teórico. **Hecho:** columnas en el CSV + fórmula documentada en docs/SETUP.md. ✔ sesión 2: `bench/metrics.py` (modelos min y gather), `results/spmm_arxiv_20261204-1837.csv`.
   - **Nota (sesión 2):** reportar **dos** modelos de tráfico. (a) Mínimo (X leído una vez, ADR-009). (b) **Gather**: nnz·F·4 por las filas de X + índices + Y. En arxiv/Reddit X ≫ L2 (1.5 MB), así que el régimen real se parece a (b); con (b), cuSPARSE ya da ~120–131 GB/s en arxiv.
 - [x] 2.6 `scripts/plot_results.py` que genere gráficos desde los CSV. **Hecho:** PNG en `results/plots/` generado solo a partir del CSV. ✔ sesión 2: `results/plots/spmm_<dataset>_<fecha>_{time,slowdown,gbs}.png`; `--all` regenera todo.
-- [x] 2.7 Benchmark base en Reddit (F = 32, 64, 128, 256): propio vs. cuSPARSE vs. `torch.sparse.mm`. **Hecho:** CSV + gráfico + entrada en SESSION_LOG con los números. ✔ sesión 2: `results/spmm_reddit_20261204-1908.csv` + `results/plots/spmm_reddit_20261204-1908_*.png`.
+- [x] 2.7 Benchmark base en Reddit (F = 32, 64, 128, 256): propio vs. cuSPARSE vs. `torch.sparse.mm`. **Hecho:** CSV + gráfico + entrada en las notas de sesión con los números. ✔ sesión 2: `results/spmm_reddit_20261204-1908.csv` + `results/plots/spmm_reddit_20261204-1908_*.png`.
 - [x] 2.8 Optimizar el kernel CSR32 para F < 128 (ADR-013): hoy, con F = 32 en la ruta float4, trabajan 8 de 32 lanes y quedamos 2× más lentos que cuSPARSE en arxiv. Opciones: varias filas por warp (F/4 lanes por fila), sub-warps con `__shfl_sync` de máscara parcial, o la ruta escalar cuando F ≤ 64. **Hecho:** csr32_binary ≤ 1.1× el mejor cuSPARSE en arxiv **y** en Reddit para F ∈ {32, 64, 128, 256} (CSV), sin romper los tests ni empeorar Reddit con F ≥ 64 (hoy 0.98–1.00×). *Contexto (sesión 2):* en Reddit (grado mediano 230) estamos a la par o adelante con F ≥ 64 y 1.16× con F = 32. En arxiv (grado mediano 6) estamos 2.0× con F = 32. Hay dos causas que se suman: lanes ociosos en la ruta float4 cuando F < 128, y filas cortas, donde un warp por fila desperdicia la mayoría de los 32 lanes que cargan `col`. *Agregada en la sesión 2; debe ir antes de la Fase 3 para que la comparación bit-packed vs. CSR32 sea justa.* ✔ sesión 2 (ADR-017): relativo al mejor cuSPARSE, arxiv 1.05/0.96/0.90/0.94 y Reddit 0.95/0.98/0.99/1.00 (`spmm_{arxiv,reddit}_20261204-{1942,1956}.csv`).
 
 ## Fase 3 — A: CSR con índices bit-packed ✅ (sesión 2, 2026-12-04)
@@ -41,7 +41,7 @@ Marca `- [x]` al completar y anota la fecha y la sesión. Las decisiones van en 
 - [x] 3.1 Empaquetador en CPU (numpy vectorizado): `pack_bits(col, b)` / `unpack_bits` (formato ADR-007). **Hecho:** round-trip exacto en tests (b = 1…32, incluyendo índices que cruzan el límite entre palabras). ✔ sesión 2: `src/gnnspmm/formats/bitpacked.py`; Reddit A+I 438.1 → 246.4 MiB, empaquetado en 15 s.
 - [x] 3.2 Kernel `spmm_bitpacked.cu`: warp por fila; cada lane decodifica un índice con lectura de 64 bits (2 palabras) + shift + máscara, luego `__shfl_sync` para difundirlo. **Hecho:** tests vs. referencia (juguete, bordes, arxiv) con la misma tolerancia que 2.1. ✔ sesión 2: el kernel compartido `csrc/spmm_kernel.cuh` con `BitIndex` (ADR-019); salida idéntica bit a bit a CSR32.
 - [x] 3.3 Decodificador device-only (kernel que solo desempaqueta a int32) para aislar el costo del decode. **Hecho:** igualdad exacta con `col`. ✔ sesión 2: `bitunpack`; decode exacto en arxiv/Reddit; `results/decode_*`.
-- [x] 3.4 Benchmark A en arxiv y Reddit vs. CSR32 propio, cuSPARSE y torch.sparse. **Hecho:** CSV + gráficos (tiempo, GB/s, bytes/arista) y conclusión de 3–5 líneas en SESSION_LOG. ✔ sesión 2: `results/spmm_{arxiv_20261204-2031,reddit_20261204-2054}.csv` + plots `_compression`/`_bytes`; conclusión en SESSION_LOG y ADR-019.
+- [x] 3.4 Benchmark A en arxiv y Reddit vs. CSR32 propio, cuSPARSE y torch.sparse. **Hecho:** CSV + gráficos (tiempo, GB/s, bytes/arista) y conclusión de 3–5 líneas en las notas de sesión. ✔ sesión 2: `results/spmm_{arxiv_20261204-2031,reddit_20261204-2054}.csv` + plots `_compression`/`_bytes`; conclusión en las notas de sesión y ADR-019.
 - [x] 3.5 (Opcional) Variante con anchos alineados (b ∈ {16, 24, 32}) para medir el costo de las lecturas desalineadas. **Hecho:** fila extra en el CSV. ✔ sesión 2: b = 24 y b = 32 (b = 16 no aplica: n > 2¹⁶ necesita ≥ 18 bits).
 
 ## Fase 4 — D: extensión de PyTorch + autograd + GCN
@@ -58,7 +58,7 @@ Marca `- [x]` al completar y anota la fecha y la sesión. Las decisiones van en 
 
 - [x] 5.1 Reordenamientos `original | degree | bfs | rcm` (`scipy.sparse.csgraph.reverse_cuthill_mckee`) como permutaciones aplicadas a A, X, y, splits. **Hecho:** test de que la SpMM y la GCN son equivariantes a la permutación (resultado permutado == resultado del grafo permutado). ✔ sesión 2: `src/gnnspmm/reorder.py`; equivarianza de SpMM (CPU) y de GCN (csr32/bitpacked, GPU).
 - [x] 5.2 Métrica de localidad independiente del kernel: distancia media |i−j| por arista, ancho de banda de la matriz y, opcionalmente, reuso de X estimado con una ventana del tamaño de L2. **Hecho:** columnas en el CSV del experimento, calculadas en CPU. ✔ sesión 2: `reorder.locality` → columnas `mean_dist`, `median_dist`, `p90_dist`, `bandwidth`, `mean_dist_frac` en `results/reorder_*.csv` (sin la estimación de reuso en L2, que era opcional).
-- [x] 5.3 Experimento 4 órdenes × 2 formatos: (a) CSR32 (solo localidad) y (b) bit-packed (localidad + compresión fija), en arxiv y Reddit, con F ∈ {8 o 16, 32, 64, 128}. **Hecho:** CSV + tabla en SESSION_LOG + gráfico. El efecto de la localidad = Δ en CSR32 entre órdenes; el de la compresión = Δ entre formatos con orden fijo. ✔ sesión 2 (ADR-021): `results/reorder_{arxiv_20261204-2306,reddit_20261204-2322}.csv` + plots `_reorder`/`_locality`. Se agregó el orden `cm` (RCM invertido) para separar localidad de orden de planificación.
+- [x] 5.3 Experimento 4 órdenes × 2 formatos: (a) CSR32 (solo localidad) y (b) bit-packed (localidad + compresión fija), en arxiv y Reddit, con F ∈ {8 o 16, 32, 64, 128}. **Hecho:** CSV + tabla en las notas de sesión + gráfico. El efecto de la localidad = Δ en CSR32 entre órdenes; el de la compresión = Δ entre formatos con orden fijo. ✔ sesión 2 (ADR-021): `results/reorder_{arxiv_20261204-2306,reddit_20261204-2322}.csv` + plots `_reorder`/`_locality`. Se agregó el orden `cm` (RCM invertido) para separar localidad de orden de planificación.
 
 ## Fase 6 — Análisis, Nsight Compute y README ✅ (sesión 2, 2026-12-04; 6.1 omitida)
 

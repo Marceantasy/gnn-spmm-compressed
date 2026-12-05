@@ -1,197 +1,203 @@
-# gnn-spmm-compressed
+# Compressed-adjacency SpMM for GNNs in CUDA
 
-Agregación de GNN (**SpMM**, Y = Â·X) en CUDA sobre grafos con **adyacencia comprimida**, en una
-GPU de laptop (RTX 3050 6 GB). Kernels propios de CSR de 32 bits y de **índices bit-packed**,
-comparados con cuSPARSE y `torch.sparse`, integrados en PyTorch con autograd y usados para entrenar
-una GCN de 2 capas en ogbn-arxiv y en Reddit full-batch. Además se mide cuánto aportan los
-**reordenamientos de vértices** frente a la compresión.
+Custom CUDA kernels for the core operation of graph neural networks — sparse × dense matrix
+multiplication **Y = Â·X** — over CSR graphs with **bit-packed column indices**, benchmarked
+against **cuSPARSE** and `torch.sparse`, wired into PyTorch with a custom **autograd** backward, and
+used to train a GCN full-batch on **Reddit (115 M edges) inside a 6 GB laptop GPU**.
 
-Todos los números de este README salen de los CSV de [`results/`](results/) y todos los gráficos
-se regeneran con `python scripts/plot_results.py --all`. Las decisiones y su justificación están en
-[`docs/DECISIONS.md`](docs/DECISIONS.md) (ADR-001 a ADR-021) y la bitácora en
-[`docs/SESSION_LOG.md`](docs/SESSION_LOG.md).
+The project is a performance-engineering study: every claim below is backed by a CSV in
+[`results/`](results/), every figure is regenerated from those CSVs, and every design choice has a
+written decision record ([`docs/DECISIONS.md`](docs/DECISIONS.md), in Spanish).
 
-## Resultados en una línea cada uno
+**Hardware:** NVIDIA RTX 3050 6 GB Laptop (GA107, sm_86, 20 SMs, 1.5 MB L2, 131.7 GB/s peak DRAM
+bandwidth, 50 W) · CUDA 13.2 · PyTorch 2.15 · WSL2.
 
-- **Kernel CSR32 propio a la par o por delante de cuSPARSE** con F ≥ 32: 0.90–1.05× en arxiv y
-  0.94–1.00× en Reddit. Casi toda la ganancia viene del paralelismo de memoria: 8 cargas en vuelo
-  por lane (ADR-017).
-- **Bit-packing (18 bits): −44 % de bytes de índices, pero solo −0.3 a −2 % de tiempo**, porque
-  el tráfico lo domina la relectura de filas de X. Decodificar es prácticamente gratis (ADR-019).
-- **Reordenar los vértices ahorra 25–51 % del tiempo**, un orden de magnitud más que comprimir, y
-  hace que la compresión rinda más (Reddit, F = 32: −2.0 % → −3.5 %) (ADR-021).
-- **GCN:** la misma accuracy que las referencias (arxiv 69.10 % contra 69.16 % de `torch.sparse`
-  y 69.01 % de PyG; Reddit 95.05 % en todos los backends), con épocas **1.32× más rápidas** en
-  arxiv. En Reddit, el formato bit-packed usa **2.25 GB de VRAM contra 2.91 GB** de la referencia
-  con cuSPARSE (ADR-020).
-- **Todo es memory-bound:** ~0.45 FLOP/byte, sobre el techo de 131.7 GB/s y lejos del pico de
-  cómputo (roofline).
+## Highlights
 
-## Qué hay implementado
+- **Matched or beat cuSPARSE** with a hand-written kernel: 0.90–1.05× its time on ogbn-arxiv and
+  0.94–1.00× on Reddit for F ≥ 32. The decisive optimization was **memory-level parallelism**
+  (8 independent loads in flight per lane), which took the kernel from 2.0× slower to 1.05×.
+- **Bit-packed indices** (⌈log₂ n⌉ = 18 bits) cut index storage by 44 % with **zero measurable
+  decode cost** (32-bit packing ties plain CSR; the decode-only kernel streams at ~95 % of peak
+  DRAM bandwidth) — but only −0.3 to −2 % of SpMM time, because the kernel is bound by gathering
+  rows of X.
+- **Vertex reordering (BFS/RCM/Cuthill–McKee) gives 25–51 % speed-ups**, an order of magnitude more
+  than compression, and makes compression pay off more (Reddit, F = 32: −2.0 % → −3.5 %).
+- **Training:** identical accuracy to PyTorch / PyG references (arxiv 69.10 % vs 69.16 % / 69.01 %,
+  Reddit 95.05 % for all backends), **1.32× faster epochs** on arxiv, and Reddit full-batch training
+  in **2.25 GB of VRAM** (vs 2.91 GB for the cuSPARSE-based reference). PyTorch's native sparse
+  backward needs +6.5 GB on Reddit and does not fit; the symmetric backward used here reuses the
+  forward kernel (Âᵀ = Â).
+- **Roofline:** every method sits at ~0.45 FLOP/byte on the memory roof — the workload is purely
+  bandwidth-bound, which explains all of the above.
 
-| Pieza | Dónde | Notas |
-|---|---|---|
-| Carga y canonicalización (A ∪ Aᵀ, sin duplicados ni self-loops, columnas ordenadas) | `src/gnnspmm/data.py` | arxiv (OGB) y Reddit (PyG), con caché `.npz` (ADR-005, ADR-012) |
-| Normalización Â = D^-1/2 (A+I) D^-1/2 como patrón + escalado de filas | `src/gnnspmm/norm.py` | sin valores por arista en los kernels propios (ADR-006) |
-| Kernel SpMM compartido, templado en la "fuente de índice" | `csrc/spmm_kernel.cuh` | warp por fila con loop uniforme en el warp, ILP de 8 (ADR-017, ADR-019) |
-| CSR32 (patrón y con valores) | `csrc/spmm_csr.cu` | `CsrIndex` |
-| Bit-packed: ⌈log₂ n⌉ bits por índice, flujo LSB-first | `csrc/spmm_bitpacked.cu`, `src/gnnspmm/formats/bitpacked.py` | `BitIndex`: 2 cargas de 32 bits + shift + máscara (ADR-007) |
-| Baselines: cuSPARSE (4 algoritmos) y `torch.sparse.mm` | `csrc/spmm_cusparse.cu`, `src/gnnspmm/reference.py` | ADR-014 |
-| Autograd: backward = mismo kernel (Âᵀ = Â) | `src/gnnspmm/autograd.py` | |
-| GCN de 2 capas con backend seleccionable y referencia PyG | `src/gnnspmm/models.py`, `scripts/train_gcn.py` | |
-| Reordenamientos (grado, BFS, RCM, CM) y métrica de localidad | `src/gnnspmm/reorder.py` | ADR-018, ADR-021 |
-| Harness de benchmarks (CUDA events, warmup ≥ 300 ms, mediana de 50, avisos de ruido) | `bench/` | ADR-009, ADR-015 |
+## Kernel design
 
-Más de 1 500 tests (`pytest`) comparan cada kernel contra `torch.sparse` / float64, con casos
-borde (filas vacías, una fila de 10⁵ vecinos, b = 1…32 bits, último warp parcial). La salida
-bit-packed es **idéntica bit a bit** a la de CSR32.
+All formats share one kernel (`csrc/spmm_kernel.cuh`), templated on an *index source* policy —
+`CsrIndex` (load `col[e]`) or `BitIndex` (decode from the packed stream) — so formats differ
+**only** in how a column index is obtained and comparisons isolate the format itself.
 
-## Hardware y datasets
+- **Row-per-warp with a warp-uniform loop.** Each warp owns a row (or `32/G` rows for a group size
+  `G`); the neighbor loop runs to the longest row in the warp (`__reduce_max_sync`) and shorter
+  rows are predicated off instead of branching, so groups never diverge and one load instruction
+  serves all rows of the warp.
+- **Coalesced index loads + warp broadcast.** Lanes load 32 consecutive column indices at once and
+  broadcast them with `__shfl_sync`.
+- **Vectorized feature access.** Each lane owns 4 consecutive features and reads them as one
+  `float4` (16-byte aligned path), with a scalar fallback for any `F` or alignment.
+- **Instruction-level / memory-level parallelism.** `U = 8` neighbors per step issue all their row
+  loads before any accumulation; ablation (`results/ablation_csr_*.csv`) shows this is the whole
+  win (U = 1 → 8: 2.02× → 1.05× of cuSPARSE at F = 32 on arxiv), while splitting warps across
+  rows never helped on this GPU.
+- **Bit unpacking.** Index `k` lives at bits `[k·b, k·b+b)` of an LSB-first `uint32` stream padded
+  with two zero words, so each lane decodes with two 32-bit loads, a 64-bit funnel (`hi<<32 | lo`),
+  a shift and a 64-bit mask (valid for b = 32), with no bounds checks.
+- **Normalization without per-edge values.** Â = D^-1/2 (A+I) D^-1/2 is applied as a pre-scale of
+  X and a post-scale of Y, so the kernels read only the graph pattern (4.02 B/edge for CSR32,
+  2.27 B/edge bit-packed, vs 8.01 B/edge for cuSPARSE's indices + values on Reddit).
+- **Integration.** PyTorch C++/CUDA extensions (JIT), input validation in the C++ wrappers, launches
+  on the current stream, a `cusparseSpMM` wrapper (4 algorithms) as baseline, and an
+  `autograd.Function` whose backward calls the same kernel.
 
-RTX 3050 6 GB Laptop (GA107, sm_86, 20 SMs, L2 de 1.5 MB, **131.7 GB/s** teóricos, 50 W), en WSL2,
-PyTorch 2.15 + CUDA 13.2. Detalle en [`AGENTS.md`](AGENTS.md).
+## Performance methodology
 
-| | n | nnz(A+I) | grado medio | F de entrada |
-|---|---|---|---|---|
-| ogbn-arxiv (simetrizado) | 169 343 | 2 484 941 | 13.7 | 128 |
-| Reddit | 232 965 | 114 848 857 | 492 | 602 |
+- CUDA-event timing per repetition, median of 50 with p10/p90, warmup of ≥ 10 iterations **and**
+  ≥ 300 ms (the laptop GPU drops to 210 MHz when idle; a count-based warmup inflated medians by
+  25 %), optional L2 flush, results correctness-checked before timing.
+- Traffic models (min = X read once, gather = one X row per edge), effective GB/s and % of peak,
+  roofline with a computed FP32 peak (20 SMs × 128 lanes × 2 × 1.725 GHz sustained clock).
+- Noise control: automatic warnings when the p10–p90 spread exceeds 10 %, best-of-5 rounds for
+  sub-millisecond kernels (WDDM interference), a control-pair consistency check (two methods that
+  must tie), and `nvidia-smi` clock/thermal logging during long runs (no throttling observed).
+- Ablations isolate each effect: lanes-per-row × ILP grid, forced bit widths (18/24/32 bits) to
+  measure decode cost, reversed RCM to separate locality from scheduling order.
 
-## Resultados
+## Results
 
-### 1. Kernel propio frente a cuSPARSE
+### Custom kernel vs cuSPARSE
 
-Tiempo relativo al mejor de los algoritmos de cuSPARSE (menor que 1 = más rápido que cuSPARSE).
-Fuentes: `results/spmm_arxiv_20261204-1942.csv` y `results/spmm_reddit_20261204-1956.csv`.
+Time relative to the best cuSPARSE algorithm (< 1 = faster). Sources:
+`results/spmm_arxiv_20261204-1942.csv`, `results/spmm_reddit_20261204-1956.csv`.
 
 | F | 32 | 64 | 128 | 256 |
 |---|---|---|---|---|
-| arxiv, CSR32 propio | 1.05 | **0.96** | **0.90** | **0.94** |
-| arxiv, `torch.sparse.mm` | 1.07 | 1.06 | 1.06 | 1.06 |
-| Reddit, CSR32 propio | **0.94** | **0.98** | **0.99** | 1.00 |
-| Reddit, `torch.sparse.mm` | 1.00 | 1.01 | 1.00 | 1.00 |
+| arxiv — custom CSR32 | 1.05 | **0.96** | **0.90** | **0.94** |
+| arxiv — `torch.sparse.mm` | 1.07 | 1.06 | 1.06 | 1.06 |
+| Reddit — custom CSR32 | **0.94** | **0.98** | **0.99** | 1.00 |
+| Reddit — `torch.sparse.mm` | 1.00 | 1.01 | 1.00 | 1.00 |
 
-El kernel de la primera versión estaba 2.0× detrás con F = 32 en arxiv. La ablación (CSV
-`results/ablation_csr_*`) muestra que el factor decisivo fue tener varias cargas de X en vuelo por
-lane (U = 8); repartir un warp entre varias filas nunca ayudó.
+![relative time on Reddit](results/plots/spmm_reddit_20261204-1956_slowdown.png)
 
-![slowdown Reddit](results/plots/spmm_reddit_20261204-1956_slowdown.png)
+### Index compression
 
-### 2. Compresión de índices (bit-packed)
-
-Tiempo bit-packed / CSR32 con el mismo kernel (solo cambia cómo se obtiene el índice). Fuentes:
-`results/spmm_arxiv_20261204-2031.csv` y `results/spmm_reddit_20261204-2054.csv`.
+Bit-packed time / CSR32 time, same kernel. Sources: `results/spmm_arxiv_20261204-2031.csv`,
+`results/spmm_reddit_20261204-2054.csv`, `results/decode_reddit_20261204-2056.csv`.
 
 | F | 8 | 16 | 32 | 64 | 128 | 256 |
 |---|---|---|---|---|---|---|
-| arxiv, b = 18 | 0.994 | 0.994 | 0.987 | 0.991 | 0.997 | 0.997 |
-| Reddit, b = 18 | **0.982** | **0.983** | **0.980** | 0.990 | 0.995 | 0.995 |
-| Reddit, b = 24 (alineado a byte) | 0.993 | 0.990 | 0.988 | 0.994 | 0.997 | 0.996 |
-| Reddit, b = 32 (mismos bytes que CSR32) | 1.002 | 1.000 | 0.998 | 0.998 | 0.999 | 0.998 |
+| arxiv, 18 bits | 0.994 | 0.994 | 0.987 | 0.991 | 0.997 | 0.997 |
+| Reddit, 18 bits | **0.982** | **0.983** | **0.980** | 0.990 | 0.995 | 0.995 |
+| Reddit, 24 bits (byte-aligned) | 0.993 | 0.990 | 0.988 | 0.994 | 0.997 | 0.996 |
+| Reddit, 32 bits (same bytes as CSR32) | 1.002 | 1.000 | 0.998 | 0.998 | 0.999 | 0.998 |
 
-- Bytes por arista del formato en Reddit: CSR32 4.02, **bit-packed 2.27**, cuSPARSE (int32 +
-  valores) 8.01.
-- **Decodificar no cuesta nada medible:** b = 32 empata con CSR32, y el kernel de solo
-  decodificación va a ~95 % del pico de memoria (`results/decode_reddit_20261204-2056.csv`).
-- La ganancia es chica porque cada arista vuelve a leer una fila de X desde DRAM: con F = 32, los
-  índices son ~3 % del tráfico.
+Decoding is free (32-bit packing ties CSR32), and the gain is small because each edge re-reads a
+row of X from DRAM: at F = 32 the indices are only ~3 % of the traffic.
 
-![compresión Reddit](results/plots/spmm_reddit_20261204-2054_compression.png)
+![compression on Reddit](results/plots/spmm_reddit_20261204-2054_compression.png)
 
-### 3. Localidad frente a compresión (reordenamientos)
+### Locality vs compression
 
-Tiempo relativo a CSR32 con el orden original. Fuentes: `results/reorder_arxiv_20261204-2306.csv`
-y `results/reorder_reddit_20261204-2322.csv`. La localidad es la distancia media |i − j| entre
-vecinos, en % de n (al azar ≈ 33 %).
+Time relative to CSR32 in the original vertex order. Locality = mean |i − j| between neighbors as a
+percentage of n (random ≈ 33 %). Sources: `results/reorder_arxiv_20261204-2306.csv`,
+`results/reorder_reddit_20261204-2322.csv`.
 
-| | localidad (arxiv / Reddit) | arxiv F=16 / 32 / 64 / 128 | Reddit F=16 / 32 / 64 / 128 |
+| order | locality (arxiv / Reddit) | arxiv F = 16 / 32 / 64 / 128 | Reddit F = 16 / 32 / 64 / 128 |
 |---|---|---|---|
 | original | 33.2 / 33.3 % | 1.00 / 1.00 / 1.00 / 1.00 | 1.00 / 1.00 / 1.00 / 1.00 |
-| grado | 18.5 / 15.9 % | 0.83 / 0.88 / 0.91 / 0.94 | 0.72 / 0.83 / 0.87 / 0.91 |
+| degree | 18.5 / 15.9 % | 0.83 / 0.88 / 0.91 / 0.94 | 0.72 / 0.83 / 0.87 / 0.91 |
 | BFS | 10.4 / 14.4 % | 0.75 / 0.72 / 0.74 / 0.77 | 0.53 / 0.58 / 0.65 / 0.75 |
 | RCM | 13.3 / 16.6 % | 1.08 / 0.99 / 0.85 / 0.81 | **0.49 / 0.57 / 0.64 / 0.73** |
-| CM (RCM invertido) | 13.3 / 16.6 % | **0.73 / 0.70 / 0.72 / 0.75** | 0.50 / 0.60 / 0.67 / 0.76 |
-| + bit-packed (Reddit, RCM) | | | 0.49 / 0.55 / 0.63 / 0.73 |
+| Cuthill–McKee (RCM reversed) | 13.3 / 16.6 % | **0.73 / 0.70 / 0.72 / 0.75** | 0.50 / 0.60 / 0.67 / 0.76 |
 
-- **Reordenar ahorra 25–51 %; comprimir, 0.3–3.5 %.** Las dos cosas se suman, y la compresión
-  rinde más con buena localidad.
-- **RCM frente a CM en arxiv:** con localidad idéntica, nuestro kernel tarda 2.24 ms con RCM y
-  1.51 ms con CM (F = 16). RCM deja las filas más pesadas al final del índice y esos bloques se
-  despachan últimos (efecto de cola). cuSPARSE, que reparte el trabajo de forma balanceada, no
-  cambia. En Reddit los hubs son mucho menos extremos y el efecto no aparece.
+RCM and Cuthill–McKee have *identical* locality, yet on arxiv the kernel takes 2.24 ms vs 1.51 ms
+at F = 16: RCM places the heaviest rows at the end of the index space, so their blocks are
+dispatched last and the kernel waits on a tail. cuSPARSE's load-balanced algorithm is unaffected.
+On Reddit hubs are far less extreme (max degree ≈ 44× mean vs ≈ 960× on arxiv) and the effect
+disappears.
 
-![reordenamientos Reddit](results/plots/reorder_reddit_20261204-2322_reorder.png)
+![reordering on Reddit](results/plots/reorder_reddit_20261204-2322_reorder.png)
 
-### 4. GCN de 2 capas
+### GCN training
 
-Fuentes: `results/train_arxiv_20261204-2117.csv` (3 semillas, 500 épocas) y
-`results/train_reddit_20261204-2235.csv` (1 semilla, 200 épocas; hidden 256 en los dos).
+2-layer GCN, hidden 256. Sources: `results/train_arxiv_20261204-2117.csv` (3 seeds × 500 epochs),
+`results/train_reddit_20261204-2235.csv` (200 epochs), `results/backward_reddit_20261204-2334.csv`.
 
-| | test (media) | ms/época | VRAM máxima |
+| | test accuracy | ms / epoch | peak VRAM |
 |---|---|---|---|
-| arxiv, `torch.sparse` | 69.16 % | 124.0 | 0.87 GB |
-| arxiv, PyG `GCNConv` | 69.01 % | 129.2 | 0.90 GB |
-| arxiv, **CSR32 propio** | **69.10 %** | **93.8** | 0.88 GB |
-| arxiv, **bit-packed** | **69.10 %** | **93.7** | 0.89 GB |
-| Reddit, cuSPARSE vía `torch.sparse` (backward simétrico) | 95.05 % | 2357 | 2.91 GB |
-| Reddit, **CSR32 propio** | 95.05 % | 2355 | 2.45 GB |
-| Reddit, **bit-packed** | 95.05 % | 2343 | **2.25 GB** |
+| arxiv — `torch.sparse` | 69.16 % | 124.0 | 0.87 GB |
+| arxiv — PyG `GCNConv` | 69.01 % | 129.2 | 0.90 GB |
+| arxiv — **custom CSR32** | **69.10 %** | **93.8** | 0.88 GB |
+| arxiv — **bit-packed** | **69.10 %** | **93.7** | 0.89 GB |
+| Reddit — cuSPARSE via `torch.sparse` (symmetric backward) | 95.05 % | 2357 | 2.91 GB |
+| Reddit — **custom CSR32** | 95.05 % | 2355 | 2.45 GB |
+| Reddit — **bit-packed** | 95.05 % | 2343 | **2.25 GB** |
 
-El backward nativo de `torch.sparse.mm` **no entra en 6 GB con Reddit**: transpone Â en cada paso
-(+6.5 GB y 31–59× más lento que el forward; el backward simétrico tarda lo mismo que un forward,
-`results/backward_reddit_20261204-2334.csv`). Nuestro backward reutiliza el mismo kernel porque
-Âᵀ = Â, y eso es lo que permite entrenar Reddit full-batch en esta GPU (ADR-020).
+PyTorch's native backward of `torch.sparse.mm` transposes Â at every step: on Reddit it takes
+5.1–5.6 s (vs 87–180 ms for the forward) and +6.5 GB, which does not fit in 6 GB.
 
-### 5. Roofline
+### Roofline
 
 ![roofline](results/plots/roofline.png)
 
-Todos los métodos quedan en ~0.45 FLOP/byte (modelo gather), sobre el techo de memoria. Con reuso
-perfecto de X la intensidad subiría a ~4 FLOP/byte en arxiv y a ~63 en Reddit, casi en el punto de
-quiebre (≈ 67): ese es el margen que explotan los reordenamientos.
+All methods sit at ~0.45 FLOP/byte (gather model) on the 131.7 GB/s roof, two orders of magnitude
+below the ~8.8 TFLOP/s compute peak. With perfect reuse of X the intensity would rise to ~4
+FLOP/byte on arxiv and ~63 on Reddit — near the ridge point (≈ 67) — which is the headroom that
+locality-improving reorderings start to reclaim.
 
-## Conclusiones
+## Takeaways
 
-1. En esta GPU, la SpMM de GNN está limitada por el ancho de banda de DRAM, y el tráfico dominante
-   es releer filas de X, no leer la estructura del grafo.
-2. Por eso, comprimir los índices a ⌈log₂ n⌉ bits reduce mucho la memoria (útil para que quepa el
-   grafo y para entrenar) pero poco el tiempo, y decodificar no cuesta nada medible.
-3. La palanca principal es la **localidad**: un reordenamiento barato (BFS o CM) da 25–50 %, y
-   encima hace que la compresión rinda más.
-4. Un kernel simple de un warp por fila puede igualar a cuSPARSE si mantiene suficientes cargas en
-   vuelo, pero es sensible al orden en que aparecen las filas pesadas.
+1. GNN aggregation on a small-L2 GPU is DRAM-bandwidth-bound, and the dominant traffic is
+   re-reading feature rows, not reading the graph.
+2. Compressing indices to ⌈log₂ n⌉ bits saves memory (and VRAM for training) at no decode cost,
+   but moves runtime only slightly.
+3. Locality is the main lever: a cheap reordering yields 25–50 %, and compression gains grow with
+   it.
+4. A simple row-per-warp kernel can match cuSPARSE if it keeps enough loads in flight, but it is
+   sensitive to where heavy rows appear; a degree-sorted dispatch order is the natural next step.
 
-## Limitaciones
+## Limitations
 
-- Una sola GPU (laptop de 50 W bajo WSL2/WDDM) y dos datasets; solo float32.
-- **Sin perfiles de hardware (Nsight Compute):** las explicaciones sobre reuso en L2 son
-  inferencias, consistentes con el modelo de tráfico y con experimentos de control (como RCM
-  contra CM), pero no se midieron con contadores.
-- cuSPARSE sigue adelante en arxiv con F chico (bit-packed: 1.10× con F = 8 y 1.08× con F = 16) y
-  en Reddit reordenado con F ≥ 64 (4–8 %).
-- El kernel es sensible a dónde quedan las filas de mayor grado (efecto de cola); falta despachar
-  las filas por grado descendente.
-- La accuracy absoluta en arxiv (~69 %) es la de una GCN de 2 capas sin BatchNorm (la referencia
-  de OGB de ~71.7 % usa 3 capas con BN); la comparación entre backends es relativa.
-- No se implementó el gap encoding por bloques (compresión adaptativa); quedó en "Ideas futuras"
-  (ADR-008, ADR-018).
-- Los kernels de menos de 1 ms sufren interferencia intermitente de otros clientes de la GPU en
-  Windows; se miden como el mejor de 5 rondas y todos los benchmarks avisan si hay ruido.
+- One GPU (a 50 W laptop part under WSL2/WDDM), two datasets, float32 only.
+- No hardware-counter profiling (Nsight Compute): statements about L2 reuse are inferences backed by
+  traffic models and controlled experiments, not counter measurements.
+- cuSPARSE remains ahead on arxiv at small F (1.08–1.10× at F = 8–16) and on reordered Reddit at
+  F ≥ 64 (4–8 %).
+- Absolute arxiv accuracy (~69 %) is that of a 2-layer GCN without batch norm; backend comparisons
+  are relative.
+- Block gap encoding (adaptive compression) was designed but not implemented.
 
-## Cómo reproducir
+## Reproducing
 
 ```bash
-# Instalación (una vez) y entorno: ver AGENTS.md (venv con uv, PyTorch cu132, nvcc 13.2 de pip)
-source scripts/env.sh
-python -m pytest -q -m "not slow"                      # ~40 s; sin -m: incluye los datasets completos
-
-python scripts/inspect_dataset.py reddit               # descarga, canonicaliza y cachea
+source scripts/env.sh                         # after the one-time setup in docs/SETUP.md
+python -m pytest -q -m "not slow"             # >1 500 tests vs torch.sparse / float64
 python bench/bench_spmm.py --dataset reddit --feat 8 16 32 64 128 256
-python bench/bench_ablation_csr.py --dataset arxiv
-python bench/bench_decode.py --dataset reddit
 python bench/bench_reorder.py --dataset reddit
 python scripts/train_gcn.py --dataset arxiv --seeds 0 1 2
-python scripts/train_gcn.py --dataset reddit --backends csr32 bitpacked torch_sparse_sym --seeds 0 --epochs 200
-python scripts/plot_results.py --all                   # todos los PNG de results/plots/ desde los CSV
+python scripts/plot_results.py --all          # every figure, from the CSVs
 ```
 
-Cada CSV guarda la GPU, las versiones y el commit con el que se generó.
+Full setup (no-sudo CUDA toolchain from pip wheels), the list of experiments, the traffic model and
+the pitfalls found along the way are in [`docs/SETUP.md`](docs/SETUP.md).
+
+## Repository layout
+
+```
+csrc/        CUDA kernels (shared SpMM kernel, CSR32, bit-packed, cuSPARSE wrapper)
+src/gnnspmm/ data loading, formats, device structures, autograd, GCN, reorderings
+bench/       timing harness, traffic model and all experiments
+scripts/     environment, dataset inspection, training, plotting
+tests/       correctness tests and graph generators
+results/     CSVs and generated plots
+docs/        setup notes and design decision records
+```

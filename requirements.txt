@@ -1,4 +1,4 @@
-# PyTorch is installed separately from the CUDA 13.2 index (see AGENTS.md):
+# PyTorch is installed separately from the CUDA 13.2 index (see docs/SETUP.md):
 #   uv pip install torch==2.15.0 --index-url https://download.pytorch.org/whl/cu132
 torch_geometric
 ogb

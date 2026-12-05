@@ -226,7 +226,7 @@ def plot_csv(csv: Path, out_dir: Path = PLOTS) -> list[Path]:
     _x_axis(ax, Fs)
     ax.set_ylim(0, max(d.gbs_gather.max(), peak if np.isfinite(peak) else 0) * 1.12)
     p = out_dir / f"{stem}_gbs.png"
-    _finish(fig, ax, items, p, note + " · gather: nnz·F·4 B de X + formato + Y (AGENTS.md)")
+    _finish(fig, ax, items, p, note + " · gather: nnz·F·4 B de X + formato + Y (docs/SETUP.md)")
     outs.append(p)
 
     outs += plot_compression(raw, csv, out_dir, note)

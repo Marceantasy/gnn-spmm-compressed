@@ -1,4 +1,4 @@
-"""Print a hardware/software report (used to fill the Hardware section of AGENTS.md)."""
+"""Print a hardware/software report (used to fill the hardware table of docs/SETUP.md)."""
 import importlib
 import shutil
 import subprocess

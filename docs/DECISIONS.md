@@ -166,7 +166,7 @@ Los baselines (cuSPARSE, `torch.sparse`) reciben valores explícitos. Además se
 - Tiempos con `torch.cuda.Event`: **warmup ≥ 10 iteraciones y ≥ 300 ms** (desde la sesión 2, ver ADR-015), **mediana de 50** (configurables), semilla 0, misma entrada para todos los métodos y reporte de p10/p90 además de la mediana.
 - Flush opcional de L2 (escribir un buffer de 2× L2 = 3 MB) entre repeticiones; se registra si se usó.
 - Cada CSV de `results/` incluye `gnnspmm.envinfo.env_metadata()`: GPU, CC, SMs, L2, BW pico, versiones de torch/CUDA y `git_commit` (marcado `-dirty` si hay cambios sin commit).
-- GB/s efectivo = bytes mínimos / tiempo, con bytes mínimos = `rowptr` + índices (formato) + valores (si los hay) + n·F·4 (X leído una vez) + n·F·4 (Y escrito). El % se calcula sobre **131.7 GB/s** (ver la sección Hardware de AGENTS.md). **Ampliado en la sesión 2 (tarea 2.5):** también se reporta el modelo *gather* (nnz·F·4 por X), que es el régimen real cuando X ≫ L2. Ver la sección de Métricas en AGENTS.md y ADR-015.
+- GB/s efectivo = bytes mínimos / tiempo, con bytes mínimos = `rowptr` + índices (formato) + valores (si los hay) + n·F·4 (X leído una vez) + n·F·4 (Y escrito). El % se calcula sobre **131.7 GB/s** (ver la tabla de hardware de docs/SETUP.md). **Ampliado en la sesión 2 (tarea 2.5):** también se reporta el modelo *gather* (nnz·F·4 por X), que es el régimen real cuando X ≫ L2. Ver la sección de metodología en docs/SETUP.md y ADR-015.
 - Tolerancias frente a `torch.sparse.mm` en float32: grafos de juguete `rtol=1e-5, atol=1e-6`; datasets reales `rtol=1e-4, atol=1e-5` (el orden de suma difiere y los grados de Reddit llegan a miles). Decodificadores: igualdad exacta.
 
 ---
@@ -187,7 +187,7 @@ Los baselines (cuSPARSE, `torch.sparse`) reciben valores explícitos. Además se
 
 **Decisión.**
 - **Repo de trabajo (fuente de verdad):** `~/proyectos/gnn-spmm-compressed` (ext4). Todo se edita, compila, testea y commitea ahí.
-- **Espejo:** `/mnt/c/Users/<usuario>/OneDrive/Desktop/proyectos/gnn-spmm-compressed`, que se actualiza **al final de cada sesión** con `bash scripts/sync_to_onedrive.sh`. Es un `rsync -a --delete` que incluye `.git`.
+- **Espejo:** `/mnt/c/Users/<usuario>/OneDrive/Desktop/proyectos/gnn-spmm-compressed`, que se actualiza **al final de cada sesión** con un script local de sincronización (no incluido en el repo público). Es un `rsync -a --delete` que incluye `.git`.
 - Protecciones del script: (1) se niega a correr si hay cambios sin commit, para que el espejo siempre corresponda a un commit; (2) aborta si en el espejo hay archivos modificados después del último sync (`.sync_stamp`), para no pisar ediciones hechas en OneDrive; (3) al final verifica que el `HEAD` de ambos coincida.
 
 **Alternativas.** (a) Seguir en OneDrive: lento y con riesgo para `.git`. (b) Un remoto git bare en OneDrive con `git push`: más "git-correcto", pero el usuario pidió tener la carpeta con todo. (c) Symlink: OneDrive no sigue symlinks de WSL.
@@ -265,7 +265,7 @@ Los baselines (cuSPARSE, `torch.sparse`) reciben valores explícitos. Además se
 **Agregado en la tarea 2.5 (sesión 2) — warmup por tiempo y modelos de tráfico:**
 - **Artefacto encontrado:** la primera config medida después de una pausa ociosa de la GPU (el `assert_close` previo, o un `sleep`) salía con mediana +25 % y dispersión p10–p90 del 21 %. La GPU de la laptop baja los relojes en reposo (P8, 210 MHz) y 10 iteraciones de warmup (~50 ms) no alcanzan. Un spin-up global de 1 s antes de toda la corrida **no** lo arregla, porque la pausa ocurre antes de cada config. Medido después de 2 s de reposo: con 50–100 ms de warmup la mediana va de 5.6 a 6.6 ms; con ≥ 200 ms, 5.25–5.30 ms.
 - **Decisión:** `time_cuda(..., min_warmup_ms=300)` corre `max(warmup, las iteraciones necesarias para llegar a 300 ms)`. El CSV registra `warmup` (iteraciones reales) y `warmup_ms`. Se borraron sin commitear dos CSV con el artefacto (18:31 y 18:32). En `spmm_arxiv_20261204-1827.csv` (commiteado) solo está afectado el p90 de `csr32_binary` con F = 32; la mediana coincide con la nueva corrida.
-- **Modelos de tráfico** (`bench/metrics.py`, fórmulas en AGENTS.md): *min* (X una vez) y *gather* (una fila de X por arista). En arxiv, cuSPARSE da 16–25 GB/s con *min* (no informativo) y 121–139 GB/s con *gather*, es decir **hasta 105 % del pico**: hay reuso real en L2, así que *gather* no es una cota superior estricta. Para comparar formatos se usa el **tiempo**; los GB/s son para interpretar.
+- **Modelos de tráfico** (`bench/metrics.py`, fórmulas en docs/SETUP.md): *min* (X una vez) y *gather* (una fila de X por arista). En arxiv, cuSPARSE da 16–25 GB/s con *min* (no informativo) y 121–139 GB/s con *gather*, es decir **hasta 105 % del pico**: hay reuso real en L2, así que *gather* no es una cota superior estricta. Para comparar formatos se usa el **tiempo**; los GB/s son para interpretar.
 
 ---
 
@@ -354,7 +354,7 @@ Bytes/arista del formato en Reddit: CSR32 binario 4.02, **bit-packed 2.27**, b =
 1. **La compresión ahorra, pero poco: 0.5–2 %**, porque el gather de X domina el tráfico (ADR-015). Es lo que anticipaba el tope de la 2.7.
 2. **El costo de decodificar es ≈ 0:** b = 32 (mismos bytes que CSR32, más shift y máscara) queda en 0.998–1.004. Las lecturas desalineadas (b = 18, que cruza palabras) no se notan frente a b = 24 alineado a byte: el orden es b18 < b24 < b32, igual que los bytes.
 3. **Frente al modelo gather:** con F ≥ 32 el ahorro medido **supera** al predicho (Reddit F = 32: −2.0 % frente a −1.3 %), coherente con el reuso de X en L2 (el tráfico real de X es menor que nnz·F·4, así que los índices pesan más). Con F ≤ 16 queda por debajo (−1.8 % frente a −4.9 %): ahí el kernel no está tan limitado por ancho de banda (latencia, rowptr, dinv).
-4. **Frente a cuSPARSE en Reddit,** bit-packed es 0.80× con F = 8, 0.88× con F = 16 y 0.93× con F = 32. La mayor parte viene del kernel de la 2.8 y la compresión suma 1–2 puntos. Ver el SESSION_LOG para la comparación completa.
+4. **Frente a cuSPARSE en Reddit,** bit-packed es 0.80× con F = 8, 0.88× con F = 16 y 0.93× con F = 32. La mayor parte viene del kernel de la 2.8 y la compresión suma 1–2 puntos. Ver el notas de sesión para la comparación completa.
 5. La pregunta de cuánto puede ganar la compresión si se mejora el reuso de X pasa a la Fase 5 (reordenamientos, ADR-018).
 
 ---
