@@ -53,7 +53,7 @@ Contexto → Decisión → Alternativas → Consecuencias. No borrar entradas: s
 ---
 
 ## ADR-004 — Reddit full-batch cabe en 6 GB de VRAM, con condiciones
-**Fecha:** 2026-12-04 · **Estado:** Aceptada (verificar en la tarea 4.4)
+**Fecha:** 2026-12-04 · **Estado:** Aceptada (verificada en la tarea 4.4, con la salvedad de ADR-020 sobre la referencia)
 
 **Contexto.** Reddit (PyG) tiene n = 232 965, E ≈ 114.6 M aristas dirigidas, F = 602 y 41 clases. La VRAM es de 6 GB, de los cuales ~5.3 GB quedan utilizables con Windows/WDDM. La RAM de WSL es de 7.7 GB (el host tiene 15.6 GB).
 
@@ -356,4 +356,26 @@ Bytes/arista del formato en Reddit: CSR32 binario 4.02, **bit-packed 2.27**, b =
 3. **Frente al modelo gather:** con F ≥ 32 el ahorro medido **supera** al predicho (Reddit F = 32: −2.0 % frente a −1.3 %), coherente con el reuso de X en L2 (el tráfico real de X es menor que nnz·F·4, así que los índices pesan más). Con F ≤ 16 queda por debajo (−1.8 % frente a −4.9 %): ahí el kernel no está tan limitado por ancho de banda (latencia, rowptr, dinv).
 4. **Frente a cuSPARSE en Reddit,** bit-packed es 0.80× con F = 8, 0.88× con F = 16 y 0.93× con F = 32. La mayor parte viene del kernel de la 2.8 y la compresión suma 1–2 puntos. Ver el SESSION_LOG para la comparación completa.
 5. La pregunta de cuánto puede ganar la compresión si se mejora el reuso de X pasa a la Fase 5 (reordenamientos, ADR-018).
+
+---
+
+## ADR-020 — Entrenamiento en Reddit (tarea 4.4): referencia con backward simétrico, fuga de memoria y guardado incremental
+**Fecha:** 2026-12-04 · **Estado:** Aceptada
+
+**Contexto.** Al entrenar Reddit full-batch (hidden 256, 200 épocas), la corrida con `torch_sparse` (autograd nativo) se quedó sin progreso. Medido aparte (Â int32 + valores = 0.92 GB en GPU): el forward de `torch.sparse.mm` tarda 181 ms con +0.13 GB (F = 41), pero **el backward tarda 5.7 s con +6.54 GB** (F = 8: 13.3 s, +6.48 GB). Para calcular Âᵀ·dY, torch transpone el CSR en cada paso: copia las 115 M aristas con índices int64 y suma buffers de ordenamiento. Eso supera los 6 GB, y **WDDM no da OOM**: desborda a memoria del sistema y el proceso sigue a 30–50× menos velocidad. En arxiv (2.5 M aristas) esa copia ocupa ~50 MB y no se notaba. Además apareció una **fuga entre corridas**: `Aggregator` guardaba un lambda que capturaba `self` (ciclo de referencias), así que el Â de cada backend anterior seguía en la GPU hasta que corría el GC. Eso inflaba el pico de `bitpacked` (2.71 GB en vez de 2.25) y aceleraba el llenado.
+
+**Decisión.**
+- Referencia en Reddit: **`torch_sparse_sym`**, que usa `torch.sparse.mm` (cuSPARSE) en forward y backward con la regla simétrica (Âᵀ = Â, `SymmetricAggregate`). Es una implementación independiente de nuestros kernels; tests: mismo gradiente que el autograd nativo en grafos chicos. `torch_sparse` (nativo) sigue siendo la referencia en arxiv, donde entra.
+- `Aggregator` usa `functools.partial` sobre el tensor (sin ciclo). Test de regresión: la memoria vuelve exactamente al valor previo al soltar el `Aggregator` con el GC desactivado; se verificó que falla con el código anterior. `train_gcn.py` registra `mem_before_gb` (tiene que ser constante; en Reddit fue 0.56 GB = X + y + splits) y `max_mem_run_gb`, y llama a `gc.collect()` entre corridas.
+- `train_gcn.py` **escribe el CSV después de cada corrida** (`write_csv(..., path=...)`), así una falla posterior no hace perder corridas ya terminadas. Se perdieron dos corridas de `csr32`/`bitpacked` antes de este cambio.
+
+**Resultados** (`results/train_reddit_20261204-2235.csv`, semilla 0, 200 épocas, mejor época 199 con validación en meseta desde ~150):
+
+| Backend | Test | ms/época | Pico GPU |
+|---|---|---|---|
+| csr32 | 95.05 % | 2355 | 2.45 GB |
+| bitpacked | 95.05 % | 2343 | **2.25 GB** |
+| torch_sparse_sym (cuSPARSE) | 95.05 % | 2357 | 2.91 GB |
+
+Los tres siguen la misma trayectoria de loss y validación (época por época, a 4 decimales). El tiempo por época es igual entre backends: en Reddit la SpMM ya estaba a la par de cuSPARSE con F = 256 y 41 (ADR-017), y el bit-packing ahorra ~0.5 % ahí. **La diferencia está en la memoria:** bit-packed usa 0.66 GB menos que cuSPARSE (sin valores, índices de 18 bits) y 0.20 GB menos que CSR32. Y **el backward simétrico es lo que permite entrenar en 6 GB**: el nativo necesitaría ~7.4 GB.
 
