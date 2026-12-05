@@ -260,7 +260,7 @@ Los baselines (cuSPARSE, `torch.sparse`) reciben valores explícitos. Además se
 - Nuestro `csr32_binary` está 2.0× detrás de cuSPARSE con F = 32, 1.39× con F = 64, 1.12× con F = 128 y 1.16× con F = 256. Confirma la limitación de lanes ociosos de ADR-013 → tarea 2.8.
 - `csr32_values` ≈ `csr32_binary` (+0.5–1 %): en arxiv los 4 B/arista de valores son despreciables frente al gather de filas de X.
 - El pre-escalado cuesta +7–10 %.
-- **El modelo de "bytes mínimos" de ADR-009 subestima el tráfico real:** X (≥ 21 MB) no cabe en L2, así que cada arista vuelve a traer su fila desde DRAM. La 2.5 reporta también el modelo gather (ver ROADMAP).
+- **El modelo de "bytes mínimos" de ADR-009 subestima el tráfico real:** X (≥ 21 MB) no cabe en L2, así que cada arista vuelve a traer su fila desde DRAM. La 2.5 reporta también el modelo gather (ver docs/SETUP.md).
 
 **Agregado en la tarea 2.5 (sesión 2) — warmup por tiempo y modelos de tráfico:**
 - **Artefacto encontrado:** la primera config medida después de una pausa ociosa de la GPU (el `assert_close` previo, o un `sleep`) salía con mediana +25 % y dispersión p10–p90 del 21 %. La GPU de la laptop baja los relojes en reposo (P8, 210 MHz) y 10 iteraciones de warmup (~50 ms) no alcanzan. Un spin-up global de 1 s antes de toda la corrida **no** lo arregla, porque la pausa ocurre antes de cada config. Medido después de 2 s de reposo: con 50–100 ms de warmup la mediana va de 5.6 a 6.6 ms; con ≥ 200 ms, 5.25–5.30 ms.
