@@ -362,7 +362,7 @@ Bytes/arista del formato en Reddit: CSR32 binario 4.02, **bit-packed 2.27**, b =
 ## ADR-020 — Entrenamiento en Reddit (tarea 4.4): referencia con backward simétrico, fuga de memoria y guardado incremental
 **Fecha:** 2026-12-04 · **Estado:** Aceptada
 
-**Contexto.** Al entrenar Reddit full-batch (hidden 256, 200 épocas), la corrida con `torch_sparse` (autograd nativo) se quedó sin progreso. Medido aparte (Â int32 + valores = 0.92 GB en GPU): el forward de `torch.sparse.mm` tarda 181 ms con +0.13 GB (F = 41), pero **el backward tarda 5.7 s con +6.54 GB** (F = 8: 13.3 s, +6.48 GB). Para calcular Âᵀ·dY, torch transpone el CSR en cada paso: copia las 115 M aristas con índices int64 y suma buffers de ordenamiento. Eso supera los 6 GB, y **WDDM no da OOM**: desborda a memoria del sistema y el proceso sigue a 30–50× menos velocidad. En arxiv (2.5 M aristas) esa copia ocupa ~50 MB y no se notaba. Además apareció una **fuga entre corridas**: `Aggregator` guardaba un lambda que capturaba `self` (ciclo de referencias), así que el Â de cada backend anterior seguía en la GPU hasta que corría el GC. Eso inflaba el pico de `bitpacked` (2.71 GB en vez de 2.25) y aceleraba el llenado.
+**Contexto.** Al entrenar Reddit full-batch (hidden 256, 200 épocas), la corrida con `torch_sparse` (autograd nativo) se quedó sin progreso. Medido aparte (después reproducido con `bench/bench_torch_backward.py` → `results/backward_reddit_20261204-2334.csv`: backward 5.1–5.6 s frente a 87–180 ms del forward, +6.46 GB; simétrico ≈ forward) (Â int32 + valores = 0.92 GB en GPU): el forward de `torch.sparse.mm` tarda 181 ms con +0.13 GB (F = 41), pero **el backward tarda 5.7 s con +6.54 GB** (F = 8: 13.3 s, +6.48 GB). Para calcular Âᵀ·dY, torch transpone el CSR en cada paso: copia las 115 M aristas con índices int64 y suma buffers de ordenamiento. Eso supera los 6 GB, y **WDDM no da OOM**: desborda a memoria del sistema y el proceso sigue a 30–50× menos velocidad. En arxiv (2.5 M aristas) esa copia ocupa ~50 MB y no se notaba. Además apareció una **fuga entre corridas**: `Aggregator` guardaba un lambda que capturaba `self` (ciclo de referencias), así que el Â de cada backend anterior seguía en la GPU hasta que corría el GC. Eso inflaba el pico de `bitpacked` (2.71 GB en vez de 2.25) y aceleraba el llenado.
 
 **Decisión.**
 - Referencia en Reddit: **`torch_sparse_sym`**, que usa `torch.sparse.mm` (cuSPARSE) en forward y backward con la regla simétrica (Âᵀ = Â, `SymmetricAggregate`). Es una implementación independiente de nuestros kernels; tests: mismo gradiente que el autograd nativo en grafos chicos. `torch_sparse` (nativo) sigue siendo la referencia en arxiv, donde entra.
@@ -405,9 +405,20 @@ Los dos datasets vienen en un orden prácticamente aleatorio. Calcular el orden 
 **Compresión con orden fijo** (bitpacked / csr32): arxiv 0.99–1.00 en todos los órdenes; Reddit original 0.980–0.995 y **reordenado 0.965–0.997** (F = 32: 0.980 → 0.965–0.969).
 
 **Conclusiones.**
-1. **El efecto de la localidad supera ampliamente al de la compresión:** reordenar ahorra 25–51 % del tiempo y comprimir 0.5–3.5 %. La variable que domina es el reuso de las filas de X en L2 (1.5 MB), no los bytes de índices.
+1. **El efecto de la localidad supera ampliamente al de la compresión:** reordenar ahorra 25–51 % del tiempo y comprimir 0.3–3.5 %. La variable que domina es el reuso de las filas de X en L2 (1.5 MB), no los bytes de índices.
 2. **La compresión rinde más cuando hay localidad** (Reddit F = 32: −2.0 % → −3.5 %): al bajar el tráfico de X, los índices pasan a ser una fracción mayor. Confirma la hipótesis de la Fase 3.
 3. **Efecto de cola de un warp por fila:** en arxiv, RCM y CM tienen localidad idéntica, pero nuestro kernel tarda 2.24 ms con RCM y 1.51 ms con CM (F = 16). RCM deja la fila más pesada al 99.6 % del índice y esos bloques se despachan al final. cuSPARSE (balanceado) no cambia (1.505 contra 1.507). En Reddit no pasa, porque la fila más pesada tiene ~44× el grado medio, contra ~960× en arxiv. Mitigación posible: "Ideas futuras".
 4. **Frente a cuSPARSE:** el reordenamiento nos ayuda más con F chico (Reddit RCM F = 16: 0.62× de cuSPARSE). Con F ≥ 64 y buena localidad, cuSPARSE queda 4–8 % adelante (Reddit CM/RCM), lo que sugiere que aprovecha un reuso que nuestro kernel no (a investigar en la Fase 6 con Nsight).
 5. **Recomendación práctica:** para GNN en GPUs con L2 chica, aplicar un reordenamiento de localidad (BFS o CM, baratos) antes que comprimir; las dos cosas se suman.
+
+---
+
+## ADR-022 — Sin perfiles de Nsight Compute (tarea 6.1 omitida); cierre del proyecto
+**Fecha:** 2026-12-04 · **Estado:** Aceptada (decisión del usuario)
+
+**Contexto.** La 6.1 (perfiles `ncu`: DRAM, aciertos en L2, ocupación, stalls) requería instalar Nsight Compute con sudo y habilitar los contadores de GPU en Windows. Los resultados (tiempos, memoria, accuracy) ya estaban completos y respaldados por CSV; Nsight solo aportaría evidencia directa para las *explicaciones* (reuso en L2 al reordenar, por qué cuSPARSE gana con F ≥ 64 y buena localidad).
+
+**Decisión.** Es un proyecto personal donde importan los resultados y el código: se omite la 6.1. El README presenta las explicaciones sobre L2 como inferencias, consistentes con el modelo de tráfico y con experimentos de control (RCM frente a CM, b = 32 frente a CSR32, backward simétrico frente a nativo), y deja Nsight como trabajo futuro. El roofline (6.2) usa el modelo gather para la intensidad y un pico FP32 calculado (20 SMs × 128 × 2 × 1.725 GHz sostenidos = 8.8 TFLOP/s).
+
+**Consecuencias.** Fases 0–6 cerradas salvo las opcionales 4.5 (build AOT) y 6.1. Todo número del README tiene su CSV en `results/` (se agregó `bench/bench_torch_backward.py` para respaldar la cifra del backward nativo, que antes venía de una medición ad hoc).
 

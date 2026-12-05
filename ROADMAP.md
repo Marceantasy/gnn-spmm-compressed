@@ -60,12 +60,12 @@ Marca `- [x]` al completar y anota la fecha y la sesión. Las decisiones van en 
 - [x] 5.2 Métrica de localidad independiente del kernel: distancia media |i−j| por arista, ancho de banda de la matriz y, opcionalmente, reuso de X estimado con una ventana del tamaño de L2. **Hecho:** columnas en el CSV del experimento, calculadas en CPU. ✔ sesión 2: `reorder.locality` → columnas `mean_dist`, `median_dist`, `p90_dist`, `bandwidth`, `mean_dist_frac` en `results/reorder_*.csv` (sin la estimación de reuso en L2, que era opcional).
 - [x] 5.3 Experimento 4 órdenes × 2 formatos: (a) CSR32 (solo localidad) y (b) bit-packed (localidad + compresión fija), en arxiv y Reddit, con F ∈ {8 o 16, 32, 64, 128}. **Hecho:** CSV + tabla en SESSION_LOG + gráfico. El efecto de la localidad = Δ en CSR32 entre órdenes; el de la compresión = Δ entre formatos con orden fijo. ✔ sesión 2 (ADR-021): `results/reorder_{arxiv_20261204-2306,reddit_20261204-2322}.csv` + plots `_reorder`/`_locality`. Se agregó el orden `cm` (RCM invertido) para separar localidad de orden de planificación.
 
-## Fase 6 — Análisis, Nsight Compute y README
+## Fase 6 — Análisis, Nsight Compute y README ✅ (sesión 2, 2026-12-04; 6.1 omitida)
 
-- [ ] 6.1 Perfiles `ncu` de los 4–5 kernels en Reddit (F=128): DRAM throughput, L2 hit rate, ocupación, warp stall reasons. **Hecho:** resumen en `results/ncu_summary.csv` + notas en DECISIONS/LOG.
-- [ ] 6.2 Modelo roofline simple (intensidad aritmética vs. pico de BW). **Hecho:** gráfico en `results/plots/`.
-- [ ] 6.3 Gráficos finales reproducibles (`scripts/plot_results.py --all`). **Hecho:** todos los PNG se regeneran desde los CSV.
-- [ ] 6.4 `README.md` con motivación, formatos, resultados, conclusiones y limitaciones. **Hecho:** README revisado; todos los números citados existen en `results/`.
+- [ ] ~~6.1~~ *(omitida por decisión del usuario, ADR-022; queda como trabajo futuro)* Perfiles `ncu` de los 4–5 kernels en Reddit (F=128): DRAM throughput, L2 hit rate, ocupación, warp stall reasons. **Hecho:** resumen en `results/ncu_summary.csv` + notas en DECISIONS/LOG.
+- [x] 6.2 Modelo roofline simple (intensidad aritmética vs. pico de BW). **Hecho:** gráfico en `results/plots/`. ✔ sesión 2: `results/plots/roofline.png` (`plot_roofline`; intensidad con el modelo gather, pico FP32 calculado, línea de reuso perfecto de X).
+- [x] 6.3 Gráficos finales reproducibles (`scripts/plot_results.py --all`). **Hecho:** todos los PNG se regeneran desde los CSV. ✔ sesión 2: `--all` regenera los 30 PNG (verificado: sin huérfanos).
+- [x] 6.4 `README.md` con motivación, formatos, resultados, conclusiones y limitaciones. **Hecho:** README revisado; todos los números citados existen en `results/`. ✔ sesión 2: `README.md`; cada número cita su CSV (se agregó `bench_torch_backward.py` para el que faltaba).
 
 ---
 
